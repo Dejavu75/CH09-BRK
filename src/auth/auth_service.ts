@@ -52,14 +52,15 @@ export class BrokerAuthService {
     this.cleanupTimer.unref();
   }
 
-  expectedOrigin(host: string | undefined, secure: boolean): string | undefined {
+  expectedOrigin(host: string | undefined, secure: boolean, connectionCertificate?: X509Certificate): string | undefined {
+    if (connectionCertificate) return secure ? certifiedHttpsOrigin(host, connectionCertificate) : undefined;
     if (this.origin) return this.origin;
     return secure && this.certificate ? certifiedHttpsOrigin(host, this.certificate) : undefined;
   }
 
   async login(input: { username: unknown; password: unknown; clientKey: string; origin: string | undefined;
-    host?: string; secure?: boolean }, nowMs = Date.now()): Promise<AuthResult> {
-    const expected = this.expectedOrigin(input.host, input.secure ?? false);
+    host?: string; secure?: boolean; connectionCertificate?: X509Certificate }, nowMs = Date.now()): Promise<AuthResult> {
+    const expected = this.expectedOrigin(input.host, input.secure ?? false, input.connectionCertificate);
     if (!expected || input.origin !== expected) return { status: 403 };
     const key = input.clientKey;
     const attempt = this.attempts.get(key);
@@ -92,11 +93,11 @@ export class BrokerAuthService {
   }
 
   verify(input: { cookieHeader: string | undefined; method: string; origin?: string; csrfToken?: string;
-    host?: string; secure?: boolean }, nowMs = Date.now()): AuthResult {
+    host?: string; secure?: boolean; connectionCertificate?: X509Certificate }, nowMs = Date.now()): AuthResult {
     const current = this.current(input.cookieHeader, nowMs);
     if (!current) return { status: 401, setCookie: clearCookie() };
     const method = input.method.toUpperCase();
-    const expected = this.expectedOrigin(input.host, input.secure ?? false);
+    const expected = this.expectedOrigin(input.host, input.secure ?? false, input.connectionCertificate);
     if (!expected) return { status: 403 };
     if (!["GET", "HEAD", "OPTIONS"].includes(method) &&
         (input.origin !== expected ||
@@ -106,8 +107,8 @@ export class BrokerAuthService {
   }
 
   logout(input: { cookieHeader: string | undefined; origin?: string; csrfToken?: string;
-    host?: string; secure?: boolean }, nowMs = Date.now()): AuthResult {
-    const expected = this.expectedOrigin(input.host, input.secure ?? false);
+    host?: string; secure?: boolean; connectionCertificate?: X509Certificate }, nowMs = Date.now()): AuthResult {
+    const expected = this.expectedOrigin(input.host, input.secure ?? false, input.connectionCertificate);
     if (!expected || input.origin !== expected) return { status: 403 };
     const current = this.current(input.cookieHeader, nowMs);
     if (current && !this.validCsrf(input.csrfToken, current.session)) return { status: 403 };

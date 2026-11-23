@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { Server } from "node:https";
 
 type TlsCredentials = { cert: Buffer; key: Buffer };
-type ReloadTarget = Pick<Server, "setSecureContext">;
+type ReloadTarget = { setSecureContext(credentials: TlsCredentials): void };
 
 type TlsCertificateReloadOptions = {
   certPath: string;

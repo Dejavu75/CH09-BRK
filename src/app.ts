@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "fs";
 import http from "http";
 import https from "https";
 import path from "path";
+import type { TLSSocket } from "node:tls";
 import { DoormanController, getFullCors, getServingConfig, registerService } from "se_configbase";
 
 import { BrokerAuthService } from "./auth/auth_service";
@@ -15,6 +16,7 @@ import { agesConnectionPool, resolveBackendConfiguration } from "./services/ages
 import { configureHeartbeatExtraData } from "./services/heartbeat_metadata";
 import { readMs07RelayConfig, startMs07Relay } from "./services/ms07_relay";
 import { startTlsCertificateReload } from "./services/tls_reloader";
+import { createDualTlsServer, dualTlsIngress, readDualTlsConfig } from "./services/dual_tls";
 import { error, isConfigEnabled, log, warn } from "./utils/logger";
 
 configureHeartbeatExtraData();
@@ -26,7 +28,9 @@ const certificateRoot = process.env.CERT_PATH_CONTAINER ?? "/app/certificados";
 const configuredRequestBodyLimit = process.env.REQUEST_BODY_LIMIT?.trim();
 const requestBodyLimit = configuredRequestBodyLimit && /^[1-9]\d*(?:b|kb|mb|gb)$/i.test(configuredRequestBodyLimit) ? configuredRequestBodyLimit : "100mb";
 
-app.set("trust proxy", trustedProxyAddresses(process.env.BROKER_TRUSTED_PROXY_IPS));
+const dualTls = readDualTlsConfig(process.env);
+app.set("trust proxy", dualTls ? false : trustedProxyAddresses(process.env.BROKER_TRUSTED_PROXY_IPS));
+if (dualTls) app.use(dualTlsIngress(dualTls));
 app.use(
   "/.well-known/acme-challenge",
   express.static(`${certbotWebroot}/.well-known/acme-challenge`, {
@@ -37,12 +41,13 @@ app.use(
 const sslConfig = getSslConfig();
 const authDatabaseFile = requiredEnvironment("BROKER_AUTH_DB_PATH");
 const auth = new BrokerAuthService({
-  publicOrigin: process.env.BROKER_PUBLIC_ORIGIN?.trim() || undefined,
-  certificatePem: sslConfig.ready ? readFileSync(sslConfig.certPath) : undefined,
+  publicOrigin: dualTls ? undefined : process.env.BROKER_PUBLIC_ORIGIN?.trim() || undefined,
+  certificatePem: !dualTls && sslConfig.ready ? readFileSync(sslConfig.certPath) : undefined,
   databaseFile: authDatabaseFile
 });
 const serviceKey = loadServiceKey(process.env.BROKER_SERVICE_API_KEY, authDatabaseFile);
-const authHttp = createAuthHttp(auth, serviceKey, undefined, verifyMs07BeatCentrally);
+const authHttp = createAuthHttp(auth, serviceKey, undefined, verifyMs07BeatCentrally,
+  dualTls ? req => (req.socket as TLSSocket).getX509Certificate() : undefined);
 app.use("/auth", authHttp.routes);
 app.use(authHttp.gate);
 app.use(["/foreign/broker/ages", "/ages"], raw({ type: () => true, limit: requestBodyLimit }));
@@ -92,7 +97,14 @@ httpServer.listen(config.port, () => {
   });
 });
 
-if (sslConfig.ready) {
+if (dualTls) {
+  if (sslConfig.ready && existsSync(dualTls.privateFiles.certPath) && existsSync(dualTls.privateFiles.keyPath)) {
+    const server = createDualTlsServer(dualTls, sslConfig, app, { onReload: log, onError: warn });
+    server.listen(sslConfig.port, () => log(`CH09-BRK dual HTTPS server running on port ${sslConfig.port}`));
+  } else {
+    log("CH09-BRK dual HTTPS server not started: both certificate pairs and a valid HTTPS port are required");
+  }
+} else if (sslConfig.ready) {
   const tlsCredentials = {
     cert: readFileSync(sslConfig.certPath),
     key: readFileSync(sslConfig.keyPath)

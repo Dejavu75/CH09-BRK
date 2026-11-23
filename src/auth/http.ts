@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { timingSafeEqual, type X509Certificate } from "node:crypto";
 import { NextFunction, Request, RequestHandler, Response, Router, json, urlencoded } from "express";
 
 import { BrokerAuthService } from "./auth_service";
@@ -75,7 +75,8 @@ function isStateChangingGet(path: string): boolean {
 }
 
 export function createAuthHttp(auth: BrokerAuthService, serviceKey: string, interMsSecret?: string,
-  centralVerifier?: (authorization: string | undefined) => Promise<boolean>): {
+  centralVerifier?: (authorization: string | undefined) => Promise<boolean>,
+  certificateForRequest?: (req: Request) => X509Certificate | undefined): {
   routes: Router;
   gate: RequestHandler;
 } {
@@ -83,10 +84,18 @@ export function createAuthHttp(auth: BrokerAuthService, serviceKey: string, inte
     throw new Error("BROKER_SERVICE_API_KEY must contain at least 32 bytes");
   }
 
+  const originContext = (req: Request) => ({
+    host: requestHost(req), secure: req.secure, connectionCertificate: certificateForRequest?.(req)
+  });
+  const expectedOrigin = (req: Request) => {
+    const { host, secure, connectionCertificate } = originContext(req);
+    return auth.expectedOrigin(host, secure, connectionCertificate);
+  };
+
   const routes = Router();
   routes.use(json({ limit: "8kb" }), urlencoded({ extended: false, limit: "8kb" }));
   routes.use((req, res, next) => {
-    if (auth.expectedOrigin(requestHost(req), req.secure)) return next();
+    if (expectedOrigin(req)) return next();
     res.status(403).set("Cache-Control", "no-store").json({ error: "Forbidden" });
   });
 
@@ -106,8 +115,7 @@ export function createAuthHttp(auth: BrokerAuthService, serviceKey: string, inte
       password: req.body?.password,
       clientKey: req.ip || req.socket.remoteAddress || "unknown",
       origin: req.get("origin"),
-      host: requestHost(req),
-      secure: req.secure
+      ...originContext(req)
     });
     res.set("Cache-Control", "no-store");
     if (result.retryAfterSeconds) res.set("Retry-After", String(result.retryAfterSeconds));
@@ -136,8 +144,7 @@ export function createAuthHttp(auth: BrokerAuthService, serviceKey: string, inte
     const result = auth.logout({
       cookieHeader: req.headers.cookie,
       origin: req.get("origin"),
-      host: requestHost(req),
-      secure: req.secure,
+      ...originContext(req),
       csrfToken: firstHeader(req.headers["x-csrf-token"]) ?? req.body?.csrfToken
     });
     res.set("Cache-Control", "no-store");
@@ -175,8 +182,7 @@ export function createAuthHttp(auth: BrokerAuthService, serviceKey: string, inte
       res.status(401).set("Cache-Control", "no-store").json({ error: "Unauthorized" });
       return;
     }
-    const expectedOrigin = auth.expectedOrigin(requestHost(req), req.secure);
-    if (!expectedOrigin) {
+    if (!expectedOrigin(req)) {
       res.status(403).set("Cache-Control", "no-store").json({ error: "Forbidden" });
       return;
     }
@@ -185,8 +191,7 @@ export function createAuthHttp(auth: BrokerAuthService, serviceKey: string, inte
       // Legacy GET aliases restart IIS; they must not bypass origin/CSRF checks.
       method: ["GET", "HEAD"].includes(req.method) && isStateChangingGet(req.path) ? "POST" : req.method,
       origin: req.get("origin"),
-      host: requestHost(req),
-      secure: req.secure,
+      ...originContext(req),
       csrfToken: firstHeader(req.headers["x-csrf-token"])
     });
     if (result.setCookie) res.set("Set-Cookie", result.setCookie);
