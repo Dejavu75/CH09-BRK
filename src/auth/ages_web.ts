@@ -174,6 +174,7 @@ export function createAgesWebHandler(options: Options) {
       if (session && session.deadline <= now()) { sessions.delete(id); session = undefined; }
       if (session?.origin !== origin) session = undefined;
       if (req.method === "GET" && path === "/") {
+        if (!session) res.setHeader("Referrer-Policy", "same-origin");
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         res.end(session ? connected : loginForm);
         return;

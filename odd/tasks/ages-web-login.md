@@ -16,3 +16,6 @@ Runner: Node 22, strip de tipos en memoria, sin build. Estimación: alrededor de
 - RED: el runner desde fuente no encontró src/auth/ages_web.ts antes de implementar.
 - GREEN: los dos archivos de pruebas desde fuente pasaron 6 escenarios con un AGES simulado; node --check pasó en app, pool y proxy. Revisión independiente aprobó dentro del alcance local. No hay verificación Express/TLS de la aplicación ni AGES en ejecución porque no se compiló ni desplegó.
 - RDD desactivado por la configuración local existente; no se abrió revisión nativa. Los archivos del login administrativo y build no difieren de 85253d9.
+
+- S4 amendment to S3: user replied "Si" to applying the form-only Origin fix to the local broker and retesting in Edge. Broker-only build/replacement authorized; AGES, Codex, publication and administrative login remain out of scope.
+- T2 (S1-S4, local hotfix): RED reproduced the form-specific Referrer-Policy mismatch. GREEN: 6/6 source tests; independent verification compared 17 scenarios against 6b1e5d3. Only the signed-out form gets same-origin; null and foreign Origin still fail. Risk: item 2 (Origin guard), item 5 (local rollout).

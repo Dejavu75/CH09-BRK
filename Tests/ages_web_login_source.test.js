@@ -35,6 +35,14 @@ test("web login is isolated; only one request consumes a refresh for a browser s
   });
   const base = await listen(t, handler);
   const form = {origin, "content-type": "application/x-www-form-urlencoded"};
+  const page = await fetch(base + "/");
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get("referrer-policy"), "same-origin");
+  assert.equal((await fetch(base + "/client.js")).headers.get("referrer-policy"), "no-referrer");
+  const nullOrigin = await fetch(base + "/login", {method: "POST", headers: {...form, origin: "null"},
+    body: "usuario=example&contrasena=synthetic"});
+  assert.equal(nullOrigin.status, 403);
+  assert.equal(nullOrigin.headers.get("referrer-policy"), "no-referrer");
   const denied = await fetch(base + "/login", {method: "POST", headers: {...form, origin: "https://foreign.invalid"},
     body: "usuario=example&contrasena=synthetic"});
   assert.equal(denied.status, 403);
@@ -51,6 +59,7 @@ test("web login is isolated; only one request consumes a refresh for a browser s
   assert.match(rawCookie, /^__Host-ages-web=[0-9a-f]{64}; Path=\/; Secure; HttpOnly; SameSite=Strict/);
   assert.doesNotMatch(rawCookie + await login.text(), /au1\.|ar1\.|synthetic/);
   const cookie = rawCookie.split(";",1)[0];
+  assert.equal((await fetch(base + "/", {headers: {cookie}})).headers.get("referrer-policy"), "no-referrer");
   assert.deepEqual(calls[0], {operation: "login", headers: {AGES_USER:"example", AGES_PASS:"synthetic"}});
   assert.equal((await fetch(base + "/session", {headers: {cookie: "broker_session=fake"}})).status, 401);
   const post = (path) => fetch(base + path, {method: "POST", headers: {origin, cookie}});
