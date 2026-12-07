@@ -1,4 +1,4 @@
-import { AGES_WEB_ENDPOINTS, isAgesWebCredentialEndpoint, readAgesWebReply } from "../auth/ages_web";
+import { AGES_WEB_ENDPOINTS, agesWebServiceHeaders, isAgesWebCredentialEndpoint, readAgesWebReply } from "../auth/ages_web";
 import type { AgesWebOperation } from "../auth/ages_web";
 import "dotenv/config";
 
@@ -464,13 +464,13 @@ export class AgesConnectionPool {
     operation: AgesWebOperation,
     credentials: Record<string, string>
   ): ReturnType<typeof readAgesWebReply> {
+    const serviceKey = process.env.AGES_WEB_SERVICE_API_KEY ?? readEnvFileValue("AGES_WEB_SERVICE_API_KEY");
+    const webCredentials = agesWebServiceHeaders(operation, credentials, serviceKey);
     if (!this.hasReadySlot("bigb")) throw new Error("AGES is not ready");
     const slot = await this.acquireSlot("bigb", {allowGrow: false, baseOnly: true});
     try {
       const url = this.resolveSlotEndpoint(slot, AGES_WEB_ENDPOINTS[operation]);
-      const headers = this.buildSessionHeaders(slot, credentials, {
-        sessionTokenSource: "none", includeInternalApiKey: true
-      });
+      const headers = this.buildSessionHeaders(slot, webCredentials, {sessionTokenSource: "none"});
       // No generic proxy: no response previews, retry, or automatic recovery from this call.
       const response = await fetch(url, {
         method: "POST", headers, redirect: "error", signal: AbortSignal.timeout(8000)

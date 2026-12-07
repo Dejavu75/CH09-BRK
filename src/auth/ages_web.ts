@@ -26,6 +26,17 @@ export const AGES_WEB_ENDPOINTS = {
   refresh: "ologin.renovar_sesion.ages"
 } as const;
 
+export function agesWebServiceHeaders(
+  operation: AgesWebOperation,
+  credentials: Record<string, string>,
+  key: string | undefined
+): Record<string, string> {
+  if (!key || !/^[0-9a-f]{64}$/.test(key)) throw new Error("AGES web service credentials unavailable");
+  return operation === "login"
+    ? {"X-AGES-Web-Service-Key": key, AGES_USER: credentials.AGES_USER, AGES_PASS: credentials.AGES_PASS}
+    : {"X-AGES-Web-Service-Key": key, AGES_REFRESH_TOKEN: credentials.AGES_REFRESH_TOKEN};
+}
+
 export function isAgesWebCredentialEndpoint(endpoint: string): boolean {
   let decoded = endpoint;
   try { decoded = decodeURIComponent(endpoint); } catch { /* Keep the literal for comparison. */ }

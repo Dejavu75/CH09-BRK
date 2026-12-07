@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createServer } = require("node:http");
 const { once } = require("node:events");
-const { createAgesWebHandler, isAgesWebCredentialEndpoint, readAgesWebReply, withoutAgesWebSession } = require("../src/auth/ages_web.ts");
+const { agesWebServiceHeaders, createAgesWebHandler, isAgesWebCredentialEndpoint, readAgesWebReply, withoutAgesWebSession } = require("../src/auth/ages_web.ts");
 
 const origin = "https://broker.example.test";
 const userToken = (c) => "au1." + "a".repeat(64) + "." + c.repeat(64);
@@ -10,6 +10,19 @@ const refreshToken = (c) => "ar1." + "a".repeat(64) + "." + c.repeat(64);
 const success = (c) => ({status: 200, body: JSON.stringify({
   login: "Autorizado", AGES_USER_TOKEN: userToken(c), AGES_REFRESH_TOKEN: refreshToken(c), expires_in: 900
 })});
+
+test("web transport requires its own service key and forwards only the operation credentials", () => {
+  const key = "a".repeat(64);
+  const login = {AGES_USER:"user", AGES_PASS:"synthetic", Cookie:"ignored", "x-ages-api-key":"ignored"};
+  assert.throws(() => agesWebServiceHeaders("login", login, undefined), /service credentials unavailable/i);
+  assert.throws(() => agesWebServiceHeaders("login", login, "bad key"), /service credentials unavailable/i);
+  assert.deepEqual(agesWebServiceHeaders("login", login, key), {
+    "X-AGES-Web-Service-Key": key, AGES_USER: "user", AGES_PASS: "synthetic"
+  });
+  assert.deepEqual(agesWebServiceHeaders("refresh", {...login, AGES_REFRESH_TOKEN:"fixture"}, key), {
+    "X-AGES-Web-Service-Key": key, AGES_REFRESH_TOKEN: "fixture"
+  });
+});
 
 async function listen(t, handler) {
   const server = createServer(handler);
