@@ -9,6 +9,7 @@ import { warn } from "../utils/logger";
 import { BROKER_BUILD_INFO } from "../generated/build_info";
 import { SERVICE_KEY_HEADER } from "../auth/http";
 import { SESSION_COOKIE } from "../auth/session_store";
+import { withoutAgesWebSession } from "../auth/ages_web";
 
 export const BrokerRouter = Router();
 
@@ -348,7 +349,7 @@ function getProxyHeaders(req: Request): Record<string, string> {
 
     const normalized = Array.isArray(value) ? value.join(", ") : value;
     if (key.toLowerCase() === "cookie") {
-      const filtered = withoutBrokerSession(normalized);
+      const filtered = withoutAgesWebSession(withoutBrokerSession(normalized));
       if (filtered) headers[key] = filtered;
     } else {
       headers[key] = normalized;

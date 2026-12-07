@@ -312,3 +312,38 @@ El proxy externo conserva únicamente el `AGES_TOKEN` aportado por el cliente; s
 La cookie `ASP.NET_SessionId` continúa ligada al slot. La captura de tokens y cookies de respuesta tampoco cambia: estas pruebas no demuestran aislamiento de identidad ni aceptación con DLL AGES reales. La normalización de headers duplicados conserva el comportamiento de `Headers`, sin agregar validación nueva.
 
 Pruebas locales: `node --test Tests/token_forwarding.test.js Tests/proxy_request_body.test.js Tests/dual_backend_routing.test.js Tests/incremental_warmup.test.js`. Usá un entorno de pruebas sin configuración operativa; los upstreams de estas pruebas son simulados o efímeros en loopback. La suite completa y TypeScript siguen siendo comprobaciones separadas.
+
+## Login web de AGES
+
+`/ages-web/` es independiente de `/auth/login`. Se habilita con
+`BROKER_AGES_WEB_LOGIN_ENABLED=true` y requiere HTTPS en el origen configurado.
+No cambia las cuentas del broker ni habilita OAuth o Codex.
+
+El navegador recibe una cookie de sesión opaca. El broker conserva los tokens
+AGES solo en memoria de su proceso y no conserva la contraseña. Mientras la
+página permanezca abierta, intenta renovar cerca del vencimiento. No expone
+tokens en HTML, JSON ni en diagnósticos del proxy. Si el resultado de renovar
+es ambiguo, no repite el refresh: pide conectar de nuevo. Cerrar sesión borra
+la sesión web local; no revoca la familia en AGES.
+
+| Ruta web | Operación |
+| --- | --- |
+| `GET /ages-web/` | Formulario o estado de la sesión |
+| `POST /ages-web/login` | Envía las credenciales GES al endpoint renovable de AGES |
+| `GET /ages-web/session` | Devuelve solo el tiempo restante |
+| `POST /ages-web/refresh` | Renueva con el refresh actual, sin reenviar ante errores |
+| `POST /ages-web/logout` | Elimina la sesión web local |
+
+El flujo requiere que la instancia de AGES incorpore y habilite
+`p_ages_refresh_enabled` para `ologin.autorizar_renovable.ages` y
+`ologin.renovar_sesion.ages`. El broker usa su configuración existente de API key
+de AGES cuando corresponde; el navegador no recibe esa clave. El proxy genérico
+rechaza el acceso a esas dos operaciones de credenciales. Usar una sola
+instancia del proceso del broker para este piloto; un reinicio borra las sesiones
+web. No habilitar en instalaciones cuyos backends no tengan ambos endpoints.
+
+Prueba local con AGES simulado, desde fuente, sin generar un build:
+
+```powershell
+node --experimental-strip-types --test --test-timeout=15000 Tests/ages_web_login_source.test.js
+```

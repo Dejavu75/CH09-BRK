@@ -1,3 +1,5 @@
+import { AGES_WEB_ENDPOINTS, isAgesWebCredentialEndpoint, readAgesWebReply } from "../auth/ages_web";
+import type { AgesWebOperation } from "../auth/ages_web";
 import "dotenv/config";
 
 import { execFile } from "child_process";
@@ -458,6 +460,27 @@ export class AgesConnectionPool {
     return promise;
   }
 
+  async callAgesWebCredential(
+    operation: AgesWebOperation,
+    credentials: Record<string, string>
+  ): ReturnType<typeof readAgesWebReply> {
+    if (!this.hasReadySlot("bigb")) throw new Error("AGES is not ready");
+    const slot = await this.acquireSlot("bigb", {allowGrow: false, baseOnly: true});
+    try {
+      const url = this.resolveSlotEndpoint(slot, AGES_WEB_ENDPOINTS[operation]);
+      const headers = this.buildSessionHeaders(slot, credentials, {
+        sessionTokenSource: "none", includeInternalApiKey: true
+      });
+      // No generic proxy: no response previews, retry, or automatic recovery from this call.
+      const response = await fetch(url, {
+        method: "POST", headers, redirect: "error", signal: AbortSignal.timeout(8000)
+      });
+      return await readAgesWebReply(response);
+    } finally {
+      this.releaseSlot(slot);
+    }
+  }
+
   async proxyCall(
     kind: AgesPoolSlotKind,
     functionName: string,
@@ -466,6 +489,9 @@ export class AgesConnectionPool {
     sourceIp: string = "",
     sourceIpSource: string = "",
   ): Promise<AgesProxyResult> {
+    if (isAgesWebCredentialEndpoint(functionName)) {
+      throw new Error("AGES web credentials require the dedicated browser flow");
+    }
     const brokerInMs = Date.now();
     if (!this.hasReadySlot(kind)) {
       throw new Error(`AGES ${kind} pool is still in warmup`);
