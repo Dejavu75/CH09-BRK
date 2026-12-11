@@ -10,6 +10,7 @@ import { BrokerAuthService } from "./auth/auth_service";
 import { verifyMs07BeatCentrally } from "./auth/central_beat";
 import { createAuthHttp } from "./auth/http";
 import { createAgesWebHandler } from "./auth/ages_web";
+import { createAgesOAuthHandler, readAgesOAuthConfig } from "./auth/ages_oauth";
 import { loadServiceKey } from "./auth/service_key";
 import { trustedProxyAddresses } from "./auth/trusted_proxy";
 import { BrokerRouter } from "./routes/rou_broker";
@@ -50,9 +51,12 @@ const serviceKey = loadServiceKey(process.env.BROKER_SERVICE_API_KEY, authDataba
 const authHttp = createAuthHttp(auth, serviceKey, undefined, verifyMs07BeatCentrally,
   dualTls ? req => (req.socket as TLSSocket).getX509Certificate() : undefined);
 app.use("/auth", authHttp.routes);
+const agesOAuthConfig = readAgesOAuthConfig(process.env);
+if (agesOAuthConfig && process.env.BROKER_AGES_WEB_LOGIN_ENABLED !== "true") {
+  throw new Error("AGES OAuth requires the AGES web login pilot");
+}
 if (process.env.BROKER_AGES_WEB_LOGIN_ENABLED === "true") {
-  const agesWeb = createAgesWebHandler({
-    expectedOrigin: (request) => {
+  const expectedOrigin = (request: http.IncomingMessage) => {
       const req = request as express.Request;
       if (!req.secure || !req.headers.host || !/^[a-z\d.:[\]-]+$/i.test(req.headers.host)) return;
       const certificate = dualTls ? (req.socket as TLSSocket).getX509Certificate() : undefined;
@@ -60,10 +64,23 @@ if (process.env.BROKER_AGES_WEB_LOGIN_ENABLED === "true") {
       try {
         if (origin && new URL("https://" + req.headers.host).origin === origin) return origin;
       } catch { /* Malformed authorities are not trusted. */ }
-    },
+    };
+  let oauth: ReturnType<typeof createAgesOAuthHandler> | undefined;
+  const agesWeb = createAgesWebHandler({
+    expectedOrigin,
+    oauthReturn: id => oauth?.isPending(id) ?? false,
     clientKey: (request) => (request as express.Request).ip ?? request.socket.remoteAddress ?? "unknown",
     invoke: (operation, headers) => agesConnectionPool.callAgesWebCredential(operation, headers)
   });
+  if (agesOAuthConfig) {
+    oauth = createAgesOAuthHandler({config:agesOAuthConfig,expectedOrigin,
+      sessionId:agesWeb.oauthSessionId,access:agesWeb.oauthAccess});
+    app.use((req,res,next) => {
+      if (req.path === "/.well-known/oauth-authorization-server" || req.path.startsWith("/oauth/") ||
+          req.path === "/ages-web/oauth/context") {void oauth!(req,res); return;}
+      next();
+    });
+  }
   app.use("/ages-web", agesWeb);
 }
 app.use(authHttp.gate);

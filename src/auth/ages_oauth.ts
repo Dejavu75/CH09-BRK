@@ -1,0 +1,209 @@
+import {createHash, randomBytes, timingSafeEqual} from "node:crypto";
+import type {IncomingMessage, ServerResponse} from "node:http";
+
+export type AgesOAuthConfig = {issuer: string; resource: string; clientId: string; redirectUri: string; peerKey: string};
+type Options = {
+  config: AgesOAuthConfig;
+  expectedOrigin: (req: IncomingMessage) => string | undefined;
+  sessionId: (req: IncomingMessage, origin: string) => string | undefined;
+  access: (sessionId: string, origin: string) => Promise<string | undefined>;
+  now?: () => number;
+};
+type Pending = {challenge: string; state: string; expires: number; session?: string; csrf?: string};
+type Code = {session: string; challenge: string; expires: number};
+type Grant = {session: string; expires: number; accessHash: string; refreshHash: string; accessExpires: number; revoked?: boolean};
+const SCOPE = "ages:orders:read";
+const CAP = 1024;
+const ACCESS_MS = 300_000;
+const opaque = () => randomBytes(32).toString("hex");
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+const validOpaque = (value: string) => /^[a-f0-9]{64}$/.test(value);
+const safeEqual = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const loopback = (url: URL) => ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
+
+function validateConfig(config: AgesOAuthConfig): AgesOAuthConfig {
+  const issuer = new URL(config.issuer), resource = new URL(config.resource), redirect = new URL(config.redirectUri);
+  const transport = (url: URL) => url.protocol === "https:" || (url.protocol === "http:" && loopback(url));
+  if (!transport(issuer) || issuer.origin !== config.issuer || !transport(resource) || resource.username || resource.password ||
+      resource.search || resource.hash || resource.href !== config.resource || !loopback(redirect) || redirect.protocol !== "http:" ||
+      !redirect.port || redirect.username || redirect.password || redirect.search || redirect.hash || redirect.href !== config.redirectUri ||
+      !/^[a-zA-Z0-9._:-]{1,128}$/.test(config.clientId) || !validOpaque(config.peerKey)) {
+    throw new Error("Invalid AGES OAuth pilot configuration");
+  }
+  return {...config};
+}
+
+export function readAgesOAuthConfig(env: Record<string, string | undefined>): AgesOAuthConfig | undefined {
+  const values = [env.BROKER_AGES_OAUTH_ISSUER, env.BROKER_AGES_OAUTH_RESOURCE, env.BROKER_AGES_OAUTH_CLIENT_ID,
+    env.BROKER_AGES_OAUTH_REDIRECT_URI, env.BROKER_AGES_OAUTH_PEER_KEY];
+  if (values.every(value => !value)) return;
+  if (values.some(value => !value)) throw new Error("Incomplete AGES OAuth pilot configuration");
+  return validateConfig({issuer:values[0]!,resource:values[1]!,clientId:values[2]!,redirectUri:values[3]!,peerKey:values[4]!});
+}
+
+async function form(req: IncomingMessage): Promise<URLSearchParams | undefined> {
+  if (req.headers["content-type"]?.split(";")[0] !== "application/x-www-form-urlencoded") return;
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const value of req.iterator({destroyOnReturn:false})) {
+    const chunk = Buffer.from(value); size += chunk.length;
+    if (size > 8192) return;
+    chunks.push(chunk);
+  }
+  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+}
+
+function only(params: URLSearchParams, allowed: string[]): boolean {
+  return [...params.keys()].every(key => allowed.includes(key) && params.getAll(key).length === 1);
+}
+
+export function createAgesOAuthHandler(options: Options) {
+  const config = validateConfig(options.config);
+  const now = options.now ?? Date.now;
+  const pending = new Map<string, Pending>(), codes = new Map<string, Code>();
+  const access = new Map<string, Grant>(), refresh = new Map<string, Grant>();
+  const consumedRefresh = new Map<string, Grant>();
+  const attempts = new Map<string, {count: number; expires: number}>();
+  function revoke(grant: Grant) {access.delete(grant.accessHash); refresh.delete(grant.refreshHash);}
+  function prune() {
+    const time = now();
+    for (const [key, value] of pending) if (value.expires <= time) pending.delete(key);
+    for (const [key, value] of codes) if (value.expires <= time) codes.delete(key);
+    for (const grant of refresh.values()) if (grant.expires <= time) revoke(grant);
+    for (const [key, grant] of consumedRefresh) if (grant.expires <= time) consumedRefresh.delete(key);
+    for (const [key, value] of attempts) if (value.expires <= time) attempts.delete(key);
+  }
+  function isPending(id: string): boolean {
+    const value = validOpaque(id) ? pending.get(digest(id)) : undefined;
+    return Boolean(value && value.expires > now());
+  }
+  function issue(grant: Grant) {
+    const token = opaque(), renewal = opaque();
+    grant.accessHash = digest(token); grant.refreshHash = digest(renewal);
+    grant.accessExpires = Math.min(now() + ACCESS_MS, grant.expires);
+    access.set(grant.accessHash, grant); refresh.set(grant.refreshHash, grant);
+    return {access_token:token,refresh_token:renewal,token_type:"Bearer",scope:SCOPE,
+      expires_in:Math.floor((grant.accessExpires - now()) / 1000)};
+  }
+  const handler = async (req: IncomingMessage, res: ServerResponse) => {
+    res.setHeader("Cache-Control", "no-store"); res.setHeader("Pragma", "no-cache");
+    res.setHeader("Referrer-Policy", "no-referrer"); res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' " + new URL(config.redirectUri).origin);
+    const json = (status: number, value: unknown) => {
+      res.statusCode = status; res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(value));
+    };
+    const error = (status = 400, name = "invalid_request") => json(status, {error:name});
+    const redirect = (value: string) => {res.writeHead(303, {Location:value}).end();};
+    try {
+      prune();
+      if (options.expectedOrigin(req) !== config.issuer) return error(403);
+      const url = new URL(req.url ?? "", config.issuer);
+      if (url.origin !== config.issuer) return error();
+      const path = url.pathname;
+      if (path === "/.well-known/oauth-authorization-server" && req.method === "GET" && !url.search) {
+        return json(200, {issuer:config.issuer,authorization_endpoint:config.issuer + "/oauth/authorize",
+          token_endpoint:config.issuer + "/oauth/token",response_types_supported:["code"],
+          grant_types_supported:["authorization_code","refresh_token"],token_endpoint_auth_methods_supported:["none"],
+          code_challenge_methods_supported:["S256"],scopes_supported:[SCOPE]});
+      }
+      if (path === "/ages-web/oauth/context") {
+        const key = req.headers["x-ch15-amg-key"], bearer = req.headers.authorization;
+        if (req.method !== "POST" || url.search || req.headers.cookie || typeof key !== "string" || !validOpaque(key) ||
+            !safeEqual(key, config.peerKey) || typeof bearer !== "string" || !/^Bearer [a-f0-9]{64}$/.test(bearer)) return error(401,"invalid_token");
+        const grant = access.get(digest(bearer.slice(7)));
+        if (!grant || grant.revoked || grant.expires <= now() || grant.accessExpires <= now()) return error(401,"invalid_token");
+        const token = await options.access(grant.session, config.issuer);
+        // Recheck after awaiting custody: logout/refresh may invalidate this OAuth access token.
+        if (!token || !/^au1\.[a-f0-9]{64}\.[a-f0-9]{64}$/.test(token) || access.get(digest(bearer.slice(7))) !== grant ||
+            grant.revoked || grant.accessExpires <= now() || grant.expires <= now()) {if (!token) revoke(grant); return error(401,"invalid_token");}
+        return json(200,{ages_user_token:token});
+      }
+      const rateKey = req.socket.remoteAddress ?? "unknown";
+      const attempt = attempts.get(rateKey) ?? {count:0,expires:now()+60_000};
+      if (attempt.count >= 120 || (attempts.size >= 2048 && !attempts.has(rateKey))) return error(429,"temporarily_unavailable");
+      ++attempt.count; attempts.set(rateKey,attempt);
+      if (path === "/oauth/authorize" && req.method === "GET") {
+        let id = url.searchParams.get("request") ?? "", value: Pending | undefined;
+        if (id) {
+          if (!only(url.searchParams,["request"]) || !isPending(id)) return error();
+          value = pending.get(digest(id));
+        } else {
+          const q = url.searchParams;
+          if (!only(q,["response_type","client_id","redirect_uri","resource","scope","state","code_challenge","code_challenge_method"]) ||
+              q.get("response_type") !== "code" || q.get("client_id") !== config.clientId || q.get("redirect_uri") !== config.redirectUri ||
+              q.get("resource") !== config.resource || q.get("scope") !== SCOPE || q.get("code_challenge_method") !== "S256" ||
+              !/^[A-Za-z0-9_-]{43}$/.test(q.get("code_challenge") ?? "") || !q.get("state") || q.get("state")!.length > 1024) return error();
+          if (pending.size >= CAP) return error(503,"temporarily_unavailable");
+          id = opaque(); value = {challenge:q.get("code_challenge")!,state:q.get("state")!,expires:now()+300_000};
+          pending.set(digest(id), value);
+        }
+        if (!value) return error();
+        const session = options.sessionId(req,config.issuer);
+        res.setHeader("Referrer-Policy", "same-origin");
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        const head = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Connect AGES to CH15</title><main><h1>Connect AGES to CH15</h1>';
+        if (!session) return res.end(head + '<form method="post" action="/ages-web/login"><input type="hidden" name="oauth_request" value="' + id + '">' +
+          '<label>GES user <input name="usuario" autocomplete="username" required></label><label>Password <input name="contrasena" type="password" autocomplete="current-password" required></label>' +
+          '<button>Sign in</button></form></main></html>');
+        const csrf = opaque(); value.session = session; value.csrf = digest(csrf);
+        return res.end(head + '<p>Allow this local client to read orders through CH15? Scope: ages:orders:read.</p>' +
+          '<form method="post" action="/oauth/authorize"><input type="hidden" name="request" value="'+id+'"><input type="hidden" name="csrf" value="'+csrf+'">' +
+          '<button name="decision" value="allow">Allow</button><button name="decision" value="deny">Deny</button></form></main></html>');
+      }
+      if (path === "/oauth/authorize" && req.method === "POST" && !url.search) {
+        if (req.headers.origin !== config.issuer) return error(403);
+        const body = await form(req), id = body?.get("request") ?? "";
+        const value = validOpaque(id) ? pending.get(digest(id)) : undefined;
+        const session = options.sessionId(req,config.issuer), csrf = body?.get("csrf") ?? "";
+        if (!body || !only(body,["request","csrf","decision"]) || !value || value.expires <= now() || !session ||
+            value.session !== session || !value.csrf || !validOpaque(csrf) || !safeEqual(digest(csrf),value.csrf) ||
+            !["allow","deny"].includes(body.get("decision") ?? "")) return error();
+        pending.delete(digest(id));
+        const callback = new URL(config.redirectUri); callback.searchParams.set("state",value.state); callback.searchParams.set("iss",config.issuer);
+        if (body.get("decision") === "deny") callback.searchParams.set("error","access_denied");
+        else {
+          if (codes.size >= CAP) return error(503,"temporarily_unavailable");
+          const code = opaque(); codes.set(digest(code),{session,challenge:value.challenge,expires:now()+120_000});
+          callback.searchParams.set("code",code);
+        }
+        return redirect(callback.href);
+      }
+      if (path === "/oauth/token" && req.method === "POST" && !url.search) {
+        if (req.headers.authorization || (req.headers.origin && req.headers.origin !== config.issuer)) return error(400,"invalid_client");
+        const body = await form(req);
+        if (!body || !only(body,["grant_type","client_id","redirect_uri","code","code_verifier","resource","refresh_token","scope"]) ||
+            body.get("client_id") !== config.clientId || body.get("resource") !== config.resource ||
+            (body.has("scope") && body.get("scope") !== SCOPE)) return error();
+        let grant: Grant;
+        if (body.get("grant_type") === "authorization_code") {
+          const code = body.get("code") ?? "", verifier = body.get("code_verifier") ?? "";
+          const value = validOpaque(code) ? codes.get(digest(code)) : undefined;
+          if (!value || value.expires <= now() || body.get("redirect_uri") !== config.redirectUri || body.has("refresh_token")) return error(400,"invalid_grant");
+          codes.delete(digest(code));
+          if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) ||
+              !safeEqual(createHash("sha256").update(verifier).digest("base64url"),value.challenge)) return error(400,"invalid_grant");
+          if (refresh.size >= CAP) return error(503,"temporarily_unavailable");
+          grant = {session:value.session,expires:now()+7*86400_000,accessHash:"",refreshHash:"",accessExpires:0};
+        } else if (body.get("grant_type") === "refresh_token") {
+          const token = body.get("refresh_token") ?? "";
+          if (!validOpaque(token) || body.has("code") || body.has("code_verifier") || body.has("redirect_uri")) return error(400,"invalid_grant");
+          const hash = digest(token), replay = consumedRefresh.get(hash);
+          if (replay) {replay.revoked = true; revoke(replay); return error(400,"invalid_grant");}
+          const value = refresh.get(hash);
+          if (!value || value.revoked || value.expires <= now()) return error(400,"invalid_grant");
+          if (consumedRefresh.size >= 8192) return error(503,"temporarily_unavailable");
+          grant = value;
+          // Consume before awaiting AGES: simultaneous refreshes cannot own the same credential.
+          consumedRefresh.set(hash,grant);
+          revoke(grant);
+        } else return error(400,"unsupported_grant_type");
+        const token = await options.access(grant.session,config.issuer);
+        if (!token || !/^au1\.[a-f0-9]{64}\.[a-f0-9]{64}$/.test(token) || grant.revoked || grant.expires <= now()) return error(400,"invalid_grant");
+        if (refresh.size >= CAP) return error(503,"temporarily_unavailable");
+        return json(200,issue(grant));
+      }
+      return error(404);
+    } catch {return error(503,"temporarily_unavailable");}
+  };
+  return Object.assign(handler,{isPending});
+}

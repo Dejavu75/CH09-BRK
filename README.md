@@ -347,3 +347,49 @@ Prueba local con AGES simulado, desde fuente, sin generar un build:
 ```powershell
 node --experimental-strip-types --test --test-timeout=15000 Tests/ages_web_login_source.test.js
 ```
+
+### Piloto OAuth para CH15-AMG
+
+El broker puede actuar como emisor OAuth para un único cliente público registrado
+localmente. Configurar las cinco variables `BROKER_AGES_OAUTH_*` de `default.env`;
+dejarlas vacías conserva el modo web anterior. Una configuración incompleta o
+insegura impide el inicio. No hay registro dinámico ni fallback de credenciales.
+
+- `ISSUER`: origen público canónico del broker, sin barra final. La aplicación
+  normal exige HTTPS y su validación de origen existente.
+- `RESOURCE`: URL canónica exacta del MCP de CH15; alcance único `ages:orders:read`.
+- `CLIENT_ID`: identificador público registrado; no es una contraseña.
+- `REDIRECT_URI`: callback HTTP loopback exacto, con puerto fijo y ruta completa.
+  Cambiar el puerto o la ruta requiere actualizar el registro antes de autorizar.
+- `PEER_KEY`: clave privada independiente, de 64 caracteres hexadecimales en
+  minúsculas, configurada también en CH15. No enviarla al navegador ni a Codex.
+
+Las rutas públicas son `GET /.well-known/oauth-authorization-server`,
+`GET/POST /oauth/authorize` y `POST /oauth/token`. El usuario ingresa sus
+credenciales únicamente en el broker y aprueba explícitamente el acceso de
+lectura. Se exige PKCE S256, `resource`, `state` y callback registrado exacto.
+La respuesta devuelve `state` e `iss` sin exponer tokens AGES.
+
+Los códigos duran dos minutos y son de un uso; el consentimiento pendiente dura
+cinco minutos. El acceso OAuth dura hasta cinco minutos y el refresh hasta siete
+días, siempre subordinado a la vigencia de la sesión AGES original. La renovación
+consume el refresh OAuth antes de cualquier espera y reutiliza la rotación AGES
+single-flight del navegador. Un fallo ambiguo exige reconectar, sin reintento.
+Reutilizar un refresh OAuth ya consumido revoca su familia OAuth; dos intentos
+duplicados pueden exigir reconexión, pero nunca repiten el refresh AGES.
+Cerrar sesión o reiniciar el broker invalida el acceso; el almacenamiento es solo
+en memoria, con códigos y tokens OAuth indexados por hash y límites de capacidad.
+
+`POST /ages-web/oauth/context` es exclusivamente para CH15: requiere
+`X-CH15-AMG-Key` y `Authorization: Bearer <access_token>`, sin cookies. Devuelve
+solo `{"ages_user_token":"au1.…"}` para un grant válido, nunca el refresh AGES.
+CH15 debe mantener privada esa respuesta y no reenviar el Bearer MCP a AGES.
+
+Las pruebas pueden instanciar los handlers directamente, con AGES simulado y
+orígenes HTTP loopback explícitos. Esa excepción local no relaja HTTPS en
+`app.ts` ni demuestra aceptación de Codex o del AGES real. No habilitar este
+piloto mediante reemplazos de servicios sin autorización separada.
+
+```powershell
+node --experimental-strip-types --test --test-timeout=15000 Tests/ages_oauth_source.test.js Tests/ages_web_login_source.test.js Tests/ages_web_independent_source.test.js
+```

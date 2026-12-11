@@ -12,6 +12,7 @@ type Options = {
   invoke: (operation: AgesWebOperation, headers: Record<string, string>) => Promise<Reply>;
   clientKey?: (req: IncomingMessage) => string;
   now?: () => number;
+  oauthReturn?: (request: string) => boolean;
 };
 
 const COOKIE = "__Host-ages-web";
@@ -162,7 +163,47 @@ export function createAgesWebHandler(options: Options) {
     res.end(JSON.stringify({expiresIn: Math.max(0, Math.ceil((session.expires - now()) / 1000))}));
   }
 
-  return async (req: IncomingMessage, res: ServerResponse) => {
+  function oauthSessionId(req: IncomingMessage, origin: string): string | undefined {
+    const cookies = (req.headers.cookie ?? "").split(";").map(part => part.trim())
+      .filter(part => part.startsWith(COOKIE + "="));
+    const id = cookies.length === 1 ? cookies[0].slice(COOKIE.length + 1) : "";
+    const session = /^[0-9a-f]{64}$/.test(id) ? sessions.get(id) : undefined;
+    if (session && session.deadline <= now()) sessions.delete(id);
+    return session && session.deadline > now() && session.origin === origin ? id : undefined;
+  }
+
+  async function rotate(id: string, current: Session): Promise<number> {
+    if (current.deadline <= now() || sessions.get(id) !== current) {sessions.delete(id); return 401;}
+    if (current.expires - now() > 60000) return 200;
+    if (!current.rotating) {
+      current.rotating = (async () => {
+        try {
+          const reply = await options.invoke("refresh", {AGES_REFRESH_TOKEN:current.refresh});
+          const next = readPair(reply, now(), current.deadline);
+          if (next && next.refresh !== current.refresh && next.access !== current.access
+              && next.refresh.slice(4,68) === current.refresh.slice(4,68)
+              && sessions.get(id) === current) {
+            Object.assign(current,{access:next.access,refresh:next.refresh,expires:next.expires});
+            return 200;
+          }
+          if (sessions.get(id) === current) sessions.delete(id);
+          return reply.status === 401 ? 401 : 503;
+        } catch {
+          if (sessions.get(id) === current) sessions.delete(id);
+          return 503;
+        } finally { current.rotating = undefined; }
+      })();
+    }
+    return current.rotating;
+  }
+
+  async function oauthAccess(id: string, origin: string): Promise<string | undefined> {
+    const session = sessions.get(id);
+    if (!session || session.origin !== origin || await rotate(id,session) !== 200 || sessions.get(id) !== session) return;
+    return session.access;
+  }
+
+  const handler = async (req: IncomingMessage, res: ServerResponse) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -178,12 +219,8 @@ export function createAgesWebHandler(options: Options) {
       const origin = options.expectedOrigin(req);
       if (!origin || (req.method === "POST" && req.headers.origin !== origin)) return fail(403);
       const path = req.url;
-      const cookies = (req.headers.cookie ?? "").split(";").map(part => part.trim())
-        .filter(part => part.startsWith(COOKIE + "="));
-      const id = cookies.length === 1 ? cookies[0].slice(COOKIE.length + 1) : "";
-      let session = /^[0-9a-f]{64}$/.test(id) ? sessions.get(id) : undefined;
-      if (session && session.deadline <= now()) { sessions.delete(id); session = undefined; }
-      if (session?.origin !== origin) session = undefined;
+      const id = oauthSessionId(req,origin) ?? "";
+      const session = sessions.get(id);
       if (req.method === "GET" && path === "/") {
         if (!session) res.setHeader("Referrer-Policy", "same-origin");
         res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -205,7 +242,13 @@ export function createAgesWebHandler(options: Options) {
         ++entry.count;
         attempts.set(key,entry);
         if (sessions.size >= 1024 && !session) return fail(503);
-        const pairHeaders = credentials(await fields(req));
+        const form = await fields(req);
+        const continuation = form?.get("oauth_request");
+        if (continuation !== null && continuation !== undefined) {
+          if (form?.getAll("oauth_request").length !== 1 || !options.oauthReturn?.(continuation)) return fail(400);
+          form.delete("oauth_request");
+        }
+        const pairHeaders = credentials(form);
         if (!pairHeaders) return fail(400);
         let reply: Reply;
         try { reply = await options.invoke("login", pairHeaders); }
@@ -218,7 +261,8 @@ export function createAgesWebHandler(options: Options) {
         pair.origin = origin;
         sessions.set(next,pair);
         setCookie(res,next,Math.floor((pair.deadline - now()) / 1000));
-        res.writeHead(303,{Location:PATH}).end();
+        res.writeHead(303,{Location:continuation && options.oauthReturn?.(continuation)
+          ? "/oauth/authorize?request=" + encodeURIComponent(continuation) : PATH}).end();
         return;
       }
       if (path === "/session" && req.method === "GET") {
@@ -233,27 +277,7 @@ export function createAgesWebHandler(options: Options) {
       if (path === "/refresh" && req.method === "POST") {
         if (!session) return fail(401);
         const current = session;
-        if (current.expires - now() > 60000) return state(res,current);
-        if (!current.rotating) {
-          current.rotating = (async () => {
-            try {
-              const reply = await options.invoke("refresh", {AGES_REFRESH_TOKEN:current.refresh});
-              const next = readPair(reply, now(), current.deadline);
-              if (next && next.refresh !== current.refresh && next.access !== current.access
-                  && next.refresh.slice(4,68) === current.refresh.slice(4,68)
-                  && sessions.get(id) === current) {
-                Object.assign(current,{access:next.access,refresh:next.refresh,expires:next.expires});
-                return 200;
-              }
-              if (sessions.get(id) === current) sessions.delete(id);
-              return reply.status === 401 ? 401 : 503;
-            } catch {
-              if (sessions.get(id) === current) sessions.delete(id);
-              return 503;
-            } finally { current.rotating = undefined; }
-          })();
-        }
-        const status = await current.rotating;
+        const status = await rotate(id,current);
         if (status !== 200) return fail(status);
         return sessions.get(id) === current ? state(res,current) : fail(401);
       }
@@ -262,4 +286,5 @@ export function createAgesWebHandler(options: Options) {
       return fail(503);
     }
   };
+  return Object.assign(handler,{oauthSessionId,oauthAccess});
 }
