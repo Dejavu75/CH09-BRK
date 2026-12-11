@@ -139,3 +139,17 @@ test('OAuth config is absent by default and fails closed on partial or unsafe co
     ['BROKER_AGES_OAUTH_RESOURCE','http://evil.test/mcp'],['BROKER_AGES_OAUTH_PEER_KEY','bad']])assert.throws(()=>readAgesOAuthConfig({...env,[key]:value}));
   assert.throws(()=>readAgesOAuthConfig({BROKER_AGES_OAUTH_ISSUER:issuer}));
 });
+
+test('Refresh without an explicit resource keeps the original CH15 audience',async t=>{
+  const f=await fixture(t);const g=await f.grant();
+  const initial={grant_type:'authorization_code',code:g.code,client_id:config.clientId,
+    redirect_uri:redirectUri,code_verifier:verifier};
+  assert.equal((await f.post('/oauth/token',initial)).status,400);
+  const pair=await (await f.exchange(g.code)).json();f.advance();
+  const renewal={grant_type:'refresh_token',client_id:config.clientId,refresh_token:pair.refresh_token};
+  assert.equal((await f.post('/oauth/token',{...renewal,resource:issuer})).status,400);
+  assert.equal((await f.post('/oauth/token',{...renewal,resource:''})).status,400);
+  const ok=await f.post('/oauth/token',renewal);assert.equal(ok.status,200);
+  const next=await ok.json();assert.equal((await f.context(next.access_token)).status,200);
+  assert.equal(f.rotations(),1);
+});

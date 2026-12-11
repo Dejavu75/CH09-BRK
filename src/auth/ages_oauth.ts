@@ -171,8 +171,10 @@ export function createAgesOAuthHandler(options: Options) {
       if (path === "/oauth/token" && req.method === "POST" && !url.search) {
         if (req.headers.authorization || (req.headers.origin && req.headers.origin !== config.issuer)) return error(400,"invalid_client");
         const body = await form(req);
+        // A refresh without a resource keeps this grant on the single configured MCP audience.
+        const retainsAudience = body?.get("grant_type") === "refresh_token" && !body.has("resource");
         if (!body || !only(body,["grant_type","client_id","redirect_uri","code","code_verifier","resource","refresh_token","scope"]) ||
-            body.get("client_id") !== config.clientId || body.get("resource") !== config.resource ||
+            body.get("client_id") !== config.clientId || (!retainsAudience && body.get("resource") !== config.resource) ||
             (body.has("scope") && body.get("scope") !== SCOPE)) return error();
         let grant: Grant;
         if (body.get("grant_type") === "authorization_code") {
