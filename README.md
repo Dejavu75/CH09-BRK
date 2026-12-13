@@ -348,12 +348,43 @@ Prueba local con AGES simulado, desde fuente, sin generar un build:
 node --experimental-strip-types --test --test-timeout=15000 Tests/ages_web_login_source.test.js
 ```
 
-### Piloto OAuth para CH15-AMG
+### Acceso OAuth de AGES por URL
+
+Configure `BROKER_AGES_OAUTH_SCOPE=ages:access` en CH09 y
+`CH15_OAUTH_SCOPE=ages:access` en CH15. Configure también `ISSUER`, `RESOURCE`
+y `PEER_KEY` del broker como se describe más abajo. Deje `CLIENT_ID` y
+`REDIRECT_URI` vacíos para que Codex se registre al conectar solo con la URL
+HTTPS de `/mcp`, sin parámetros OAuth manuales. Si configura un cliente fijo,
+debe completar esas dos variables y se aplica el mismo alcance único.
+
+El descubrimiento anuncia `POST /oauth/register`. El registro acepta un solo
+callback HTTP canónico en `127.0.0.1`, con puerto explícito no predeterminado y
+ruta `/callback` o `/callback/<identificador>`. No acepta otros destinos,
+credenciales en la URL, consultas ni fragmentos. El cliente es público: no
+recibe un secreto; sus nombres, logotipos y URLs no se usan ni se consultan.
+La autorización utiliza el callback registrado exacto, PKCE S256, `state` y el
+recurso configurado. El código y la renovación pertenecen al mismo cliente;
+omitir el recurso al renovar mantiene la audiencia original.
+
+El alcance `ages:access` es el único anunciado y puede omitirse al autorizar;
+no se admite ningún otro. El usuario inicia sesión en AGES y elige
+**Permitir** o **Denegar**. El acceso conserva la identidad y los permisos
+del usuario autenticado; no habilita perfiles de pruebas ni concede permisos
+adicionales.
+
+El registro en memoria admite JSON de hasta 8 KiB. Acepta hasta 24 intentos
+por dirección y 96 en total por minuto, con un máximo de 192 registros aún no
+autorizados y 1024 en total. Los registros sin uso vencen en diez minutos;
+los activados se conservan durante la vigencia de su autorización. Reiniciar
+el broker invalida los registros y tokens; se requiere reconectar.
+
+### Pilotos OAuth con cliente preinscrito
 
 El broker puede actuar como emisor OAuth para un único cliente público registrado
 localmente. Configurar las cinco variables `BROKER_AGES_OAUTH_*` de `default.env`;
 dejarlas vacías conserva el modo web anterior. Una configuración incompleta o
-insegura impide el inicio. No hay registro dinámico ni fallback de credenciales.
+insegura impide el inicio. Estos perfiles no anuncian el registro dinámico ni
+permiten usar credenciales alternativas.
 
 - `ISSUER`: origen público canónico del broker, sin barra final. La aplicación
   normal exige HTTPS y su validación de origen existente.
@@ -392,6 +423,7 @@ piloto mediante reemplazos de servicios sin autorización separada.
 
 ```powershell
 node --experimental-strip-types --test --test-timeout=15000 Tests/ages_oauth_source.test.js Tests/ages_web_login_source.test.js Tests/ages_web_independent_source.test.js
+node --experimental-strip-types --test --test-timeout=15000 Tests/ages_access_oauth.test.js
 ```
 
 ### Perfil OAuth aislado de artículos
@@ -404,3 +436,47 @@ Para habilitar las operaciones de tablas de usuarios finales, configure
 `BROKER_AGES_OAUTH_SCOPE=ages:tables:crud` y el mismo alcance en CH15.
 Requiere un consentimiento nuevo; AGES valida los permisos de cada usuario.
 El alcance `ages:tables:read` sigue siendo de solo lectura.
+
+Para utilizar el catálogo ampliado de operaciones públicas de AGES, configure
+`BROKER_AGES_OAUTH_SCOPE=ages:public:operate` y `CH15_OAUTH_SCOPE=ages:public:operate`
+en el gateway correspondiente. Es un perfil de lectura y escritura: requiere
+un nuevo consentimiento y conserva la identidad del usuario durante la renovación.
+No habilita rutas arbitrarias ni amplía los permisos de AGES. Los perfiles
+anteriores, incluido `ages:tables:crud`, no otorgan este alcance.
+
+El perfil opcional `BROKER_AGES_OAUTH_SCOPE=ages:public:accounts` incluye las
+operaciones públicas y permite crear cuentas de usuario y reemplazar claves.
+Configure el mismo alcance en CH15 y solicite un consentimiento nuevo. El perfil
+`ages:public:operate` conserva su alcance anterior.
+## Entrada opcional de CH15-AMG
+
+Por defecto, `ENABLE_CH15_MCP=false`: las instalaciones sin MCP no necesitan CH15.
+Para activarlo, configure el login web y OAuth de AGES, `ENABLE_CH15_MCP=true`
+y `CH15_MCP_URL=http://ch15-amg:41045` en CH09. Conecte ambos servicios a una
+red privada de Docker con el alias `ch15-amg` para CH15, sin publicar su puerto.
+Desde CH15, el nombre HTTPS de CH09 debe resolver al broker y su certificado
+debe ser válido. Mantenga el acceso de CH15 a las rutas de contexto OAuth y
+AGES por CH09. No configure la URL de retorno de AGES contra el propio MCP.
+
+Use el mismo emisor HTTPS (sin barra final), alcance y clave privada de integración
+en ambos servicios. Tanto `BROKER_AGES_OAUTH_RESOURCE` como `CH15_OAUTH_RESOURCE`
+deben ser el emisor seguido de `/mcp`. Configure esa URL en el cliente y vuelva
+a autorizarlo. Las concesiones OAuth en memoria no sobreviven al reinicio.
+
+CH09 admite POST JSON en `/mcp` (16 KiB de entrada, 3 MiB de respuesta, sin SSE)
+y GET en `/.well-known/oauth-protected-resource` con o sin sufijo `/mcp`.
+En `ages:access`, un GET no autorizado en `/mcp` inicia el descubrimiento con
+HTTP 401; el transporte autenticado continúa por POST.
+Compruebe que el descubrimiento devuelva 200 y que POST sin autorización
+devuelva 401. Si CH15 no responde o anuncia otro recurso, se devuelve 502.
+No repita escrituras sin verificar el resultado en AGES. Para revertir, restaure
+la configuración previa de ambos servicios y del cliente, incluido el recurso OAuth.
+## Reanudación de TLS en el modo de doble certificado
+
+En el listener que comparte certificados públicos y privados, CH09 desactiva
+los tickets TLS sin estado y no configura una caché de sesiones del servidor.
+Cada conexión nueva negocia el certificado correspondiente al nombre solicitado.
+Esto evita que una sesión reanudada pierda el nombre SNI o presente el certificado
+privado al validar un origen público. La negociación adicional tiene un costo
+por conexión nueva; las conexiones HTTP persistentes y la renovación de tokens
+OAuth no se desactivan. La configuración de certificado único no cambia.

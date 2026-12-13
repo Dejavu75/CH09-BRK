@@ -1,0 +1,17 @@
+const test=require('node:test'), assert=require('node:assert/strict');
+const {createServer,request}=require('node:http');
+const {once}=require('node:events');
+const {createMcpIngress}=require('../src/routes/ch15_ingress.ts');
+const issuer='https://example.test:44048', resource=issuer+'/mcp', scope='ages:tables:crud', bearer='Bearer '+'a'.repeat(64);
+const valid={resource,authorization_servers:[issuer],scopes_supported:[scope],bearer_methods_supported:['header']};
+async function server(t,fn){const s=createServer(fn);s.listen(0,'127.0.0.1');await once(s,'listening');t.after(()=>{s.closeAllConnections();s.close()});return 'http://127.0.0.1:'+s.address().port;}
+async function fixture(t){const state={metadata:valid,valid:true,hits:0,status:200,body:'{}',type:'application/json'};
+const upstream=await server(t,(q,r)=>{if(q.url!='/mcp'){state.hits++;return r.end(JSON.stringify(state.metadata))}state.hits++;r.writeHead(state.status,{'content-type':state.type,'set-cookie':'secret=x'}).end(state.body)});
+const ingress=createMcpIngress({ENABLE_CH15_MCP:'true',CH15_MCP_URL:upstream},{issuer,resource,scope},()=>issuer,()=>state.valid);
+const front=await server(t,(q,r)=>ingress(q,r,()=>r.writeHead(404).end()));
+const call=()=>fetch(front+'/mcp',{method:'POST',headers:{authorization:bearer,'content-type':'application/json'},body:'{}'});return {state,call,front};}
+test('S1-S2 mismatched and overbroad metadata never receive an access token',async t=>{const {state,call}=await fixture(t);for(const metadata of [{...valid,scopes_supported:[scope,'ages:public:accounts']},{...valid,authorization_servers:[issuer,'https://evil.test']},{...valid,bearer_methods_supported:['header','query']},{...valid,resource:issuer+'/other'}]){state.metadata=metadata;const before=state.hits;assert.equal((await call()).status,502);assert.equal(state.hits-before,1)}});
+test('S2 expired while awaiting metadata never forwards a POST',async t=>{const state={calls:0,live:true};const up=await server(t,(q,r)=>{state.calls++;state.live=false;r.end(JSON.stringify(valid))});const proxy=createMcpIngress({ENABLE_CH15_MCP:'true',CH15_MCP_URL:up},{issuer,resource,scope},()=>issuer,()=>state.live);const front=await server(t,(q,r)=>proxy(q,r,()=>r.end()));const response=await fetch(front+'/mcp',{method:'POST',headers:{authorization:bearer,'content-type':'application/json'},body:'{}'});assert.equal(response.status,401);assert.equal(state.calls,1)});
+test('S2 upstream error is not retried and its body and cookies are not exposed',async t=>{const {state,call}=await fixture(t);state.status=500;state.body='PRIVATE';const r=await call();assert.equal(r.status,500);assert.equal(await r.text(),'');assert.equal(r.headers.get('set-cookie'),null);assert.equal(state.hits,2)});
+test('S2 large/non-JSON upstream is contained',async t=>{const {state,call}=await fixture(t);state.body='x'.repeat(3*1024*1024+1);assert.equal((await call()).status,502);state.body='not json';state.type='text/html';assert.equal((await call()).status,502)});
+test('S2 duplicate authorization rejected before upstream',async t=>{const {state,front}=await fixture(t);const status=await new Promise((resolve,reject)=>{const q=request(front+'/mcp',{method:'POST',headers:['Authorization',bearer,'Authorization',bearer,'Content-Type','application/json']},r=>{r.resume();resolve(r.statusCode)});q.on('error',reject);q.end('{}')});assert.equal(status,400);assert.equal(state.hits,0)});

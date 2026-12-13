@@ -1,4 +1,4 @@
-import { X509Certificate } from "node:crypto";
+import { constants, X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { RequestListener } from "node:http";
 import { createServer } from "node:https";
@@ -117,9 +117,14 @@ export function createDualTlsServer(config: Config, publicFiles: Files, listener
   const privateCredentials = read(config.privateFiles);
   checkNames(publicCredentials.cert, config.publicNames);
   checkNames(privateCredentials.cert, config.privateNames);
-  let publicContext = createSecureContext(publicCredentials);
+  // Resumed connections can lose SNI (TLS 1.2) or report the default private
+  // certificate (TLS 1.3). Keep full handshakes for both contexts, including
+  // hot reloads. Do not enable a stateful TLS session cache on this listener.
+  const secureOptions = constants.SSL_OP_NO_TICKET;
+  let publicContext = createSecureContext({ ...publicCredentials, secureOptions });
   const server = createServer({
     ...privateCredentials,
+    secureOptions,
     SNICallback(name, callback) {
       const normalized = name.toLowerCase();
       if (config.publicNames.has(normalized)) callback(null, publicContext);
@@ -131,13 +136,13 @@ export function createDualTlsServer(config: Config, publicFiles: Files, listener
   const stopPublic = startTlsCertificateReload({
     setSecureContext(next) {
       checkNames(next.cert, config.publicNames);
-      publicContext = createSecureContext(next);
+      publicContext = createSecureContext({ ...next, secureOptions });
     }
   }, { ...reload, ...publicFiles, initialCredentials: publicCredentials });
   const stopPrivate = startTlsCertificateReload({
     setSecureContext(next) {
       checkNames(next.cert, config.privateNames);
-      server.setSecureContext(next);
+      server.setSecureContext({ ...next, secureOptions });
     }
   }, { ...reload, ...config.privateFiles, initialCredentials: privateCredentials });
   server.once("close", () => { stopPublic(); stopPrivate(); });
