@@ -9,7 +9,7 @@ Runner: Node test, isolated TypeScript build, Codex clean profile HTTPS.
 - T1 S1-S2 delegated CH09 dynamic registration and single consent. Risk 2/3. Verified.
 - T2 S1 delegated CH15 public tools and single scope. Risk 2/3. Verified.
 - T3 S1-S2 inline isolated integration, deployment readiness. Verified in isolation.
-- T4 S2-S3 inline: isolate dual TLS correction, test cached and fresh connections, redeploy CH09 only and verify Codex after expiry. Risk 2/5. Active.
+- T4 S2-S3 inline: isolate dual TLS correction, test cached and fresh connections, redeploy CH09 only and verify Codex after expiry. Risk 2/5. Done 184cdc4.
 ## Log
 - L1 “Sí, ese es el objetivo final, revisar todo y preparar todo.”
 - Parallel disjoint implementation units (OAuth provider and MCP resource), separate worktrees from main fast-forwarded to local pilot baselines. Preserve identity, PKCE, exact callback, resource binding. No publication. No GES UI in this phase.
@@ -28,3 +28,4 @@ Local test 2026-12-13: temporary CH09 access-3b834c7-renew via refresh-diag.yaml
 
 2026-12-13 “Si” — “¿Avanzo con la corrección de CH09 y repetimos la prueba de renovación automática?” “Dejá el callback como está”. T4 local only, no publication.
 T4 RED TLS 1.2 returned 421 and TLS 1.3 showed private leaf. GREEN 82 targeted tests, 6/6 expanded dual TLS tests, isolated TypeScript build and independent baseline comparison. RDD disabled/unmanaged CH09. Local deployment pending.
+T4 184cdc4 deployed locally via dual-fix-184cdc4.yaml in place of refresh-diag.yaml. No extra logging. CH09 dual TLS stateless tickets disabled on initial and reloaded contexts, no server-side cache. CH15 HTTPS probes now 401 unauthenticated context and 200 issuer across fresh/cached clients. Real Codex ages-access-local login once; at 20:53:13, 20:58:34 (+321s > 300s access lifetime) and 20:58:44 UTC fresh processes each returned 132 tools and verificar_ping_ages ok with pong. No service restart between probes; callback unchanged. Temporary build directory cleanup denied by policy after removing dependency junction. No publication.
