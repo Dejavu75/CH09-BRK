@@ -399,3 +399,8 @@ node --experimental-strip-types --test --test-timeout=15000 Tests/ages_oauth_sou
 `BROKER_AGES_OAUTH_SCOPE=ages:articles:read` habilita un perfil dedicado de lectura de artículos para CH15-AMG. Sin esta variable se conserva `ages:orders:read`. Configura el mismo alcance en CH15-AMG y usa una autorización nueva para el perfil de artículos.
 
 El perfil aislado BROKER_AGES_OAUTH_SCOPE=ages:reports:read solicita consentimiento separado para reportes y mantiene el alcance durante la renovación. No amplía las autorizaciones existentes de artículos o pedidos.
+
+Para habilitar las operaciones de tablas de usuarios finales, configure
+`BROKER_AGES_OAUTH_SCOPE=ages:tables:crud` y el mismo alcance en CH15.
+Requiere un consentimiento nuevo; AGES valida los permisos de cada usuario.
+El alcance `ages:tables:read` sigue siendo de solo lectura.

@@ -327,3 +327,13 @@ test('isolated fixtures require a distinct explicit testing grant',async t=>{
   const g=await f.grant();const reply=await f.exchange(g.code);
   assert.equal(reply.status,200);assert.equal((await reply.json()).scope,scope);
 });
+
+test('User CRUD consent and context cannot be obtained with a read-only grant', async t=>{
+ const scope='ages:tables:crud', f=await fixture(t,scope);
+ assert.equal((await f.authorize({scope:'ages:tables:read'})).status,400);
+ const grant=await f.grant(), tokens=await (await f.exchange(grant.code)).json();
+ assert.equal(tokens.scope,scope);
+ assert.equal((await (await f.context(tokens.access_token)).json()).scope,scope);
+ const read=await fixture(t,'ages:tables:read');
+ assert.equal((await read.authorize({scope})).status,400);
+});

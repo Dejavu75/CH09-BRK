@@ -15,6 +15,7 @@ type Grant = {session: string; expires: number; accessHash: string; refreshHash:
 const ORDERS_SCOPE = "ages:orders:read";
 const ARTICLES_SCOPE = "ages:articles:read";
 const REPORTS_SCOPE = "ages:reports:read";
+const TABLE_CRUD_SCOPE = "ages:tables:crud";
 const TABLES_SCOPE = "ages:tables:read";
 const VEHICLE_TEST_SCOPE = "ages:vehicle-types:test-crud";
 const CUSTOMER_CATEGORY_TEST_SCOPE = "ages:customer-categories:test-crud";
@@ -118,6 +119,7 @@ const MCP_SCOPE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   [ORDERS_SCOPE]: "consultar pedidos",
   [ARTICLES_SCOPE]: "consultar artículos",
   [REPORTS_SCOPE]: "consultar informes",
+  [TABLE_CRUD_SCOPE]: "consultar, crear, modificar y eliminar registros de tablas con los permisos de tu usuario de AGES",
   [TABLES_SCOPE]: "consultar tablas",
   [VEHICLE_TEST_SCOPE]: "crear, consultar, actualizar y eliminar un tipo de vehículo descartable en el entorno de pruebas",
   [CUSTOMER_CATEGORY_TEST_SCOPE]: "crear, consultar, actualizar y eliminar una categoría de cliente descartable en el entorno de pruebas",
@@ -139,7 +141,7 @@ ${content}</section></main></body></html>`;
 }
 
 function validateConfig(config: AgesOAuthConfig): AgesOAuthConfig {
-  if (config.scope !== undefined && ![ORDERS_SCOPE, ARTICLES_SCOPE, REPORTS_SCOPE, TABLES_SCOPE, VEHICLE_TEST_SCOPE, CUSTOMER_CATEGORY_TEST_SCOPE, ARTICLE_FIXTURE_TEST_SCOPE, CUSTOMER_REFERENCE_TEST_SCOPE, COST_CENTER_TEST_SCOPE, FREIGHT_CARRIER_TEST_SCOPE, ISOLATED_FIXTURE_TEST_SCOPE].includes(config.scope)) {
+  if (config.scope !== undefined && ![ORDERS_SCOPE, ARTICLES_SCOPE, REPORTS_SCOPE, TABLES_SCOPE, TABLE_CRUD_SCOPE, VEHICLE_TEST_SCOPE, CUSTOMER_CATEGORY_TEST_SCOPE, ARTICLE_FIXTURE_TEST_SCOPE, CUSTOMER_REFERENCE_TEST_SCOPE, COST_CENTER_TEST_SCOPE, FREIGHT_CARRIER_TEST_SCOPE, ISOLATED_FIXTURE_TEST_SCOPE].includes(config.scope)) {
     throw new Error("Invalid AGES OAuth scope");
   }
   if (config.scope === VEHICLE_TEST_SCOPE && config.allowTestVehicleWrites !== true) throw new Error("Testing vehicle writes are disabled");
