@@ -157,3 +157,56 @@ test("browser login recognizes the certificate of each actual TLS connection", a
     assert.match(reply.body, /Broker login/);
   }
 });
+
+for (const version of ["TLSv1.2", "TLSv1.3"]) {
+  test("cached " + version + " connections keep the public certificate and reject mismatched hosts after reload", async t => {
+    const { pair, publicPair, privatePair, config } = fixture(t);
+    const policy = config();
+    const next = pair("replacement", "DNS:" + publicHost);
+    const privateNext = pair("private-replacement", "DNS:" + privateHost + ",IP:" + ip);
+    const app = express();
+    app.use(dualTlsIngress(policy));
+    app.use((req, res) => res.json({ leaf: req.socket.getX509Certificate()?.fingerprint256, reused: req.socket.isSessionReused() }));
+    const ticks = new Set();
+    const server = createDualTlsServer(policy, publicPair, app, {
+      setInterval(fn) { ticks.add(fn); return { fn }; },
+      clearInterval(timer) { ticks.delete(timer.fn); }
+    });
+    const port = await listen(t, server);
+    const agent = new https.Agent({ keepAlive: false, maxCachedSessions: 10 });
+    t.after(() => agent.destroy());
+    const ca = [publicPair, next, privatePair, privateNext].map(cert);
+    const probe = (host = publicHost, name = publicHost) => new Promise((resolve, reject) => {
+      const req = https.get({ host: ip, port, servername: name === ip ? "" : name, ca, agent,
+        checkServerIdentity: (_, certificate) => require("node:tls").checkServerIdentity(name, certificate),
+        minVersion: version, maxVersion: version, headers: { host, connection: "close" }
+      }, res => {
+        let body = "";
+        res.setEncoding("utf8").on("data", chunk => { body += chunk; })
+          .on("end", () => resolve(res.statusCode === 200 ? JSON.parse(body) : res.statusCode));
+      });
+      req.on("error", reject);
+      req.setTimeout(4000, () => req.destroy(new Error("TLS probe timeout")));
+    });
+    const original = leaf(publicPair);
+    assert.deepEqual(await probe(), { leaf: original, reused: false });
+    assert.deepEqual(await probe(), { leaf: original, reused: false });
+    assert.equal(await probe(privateHost), 421);
+    await assert.rejects(probe("unknown.example.test", "unknown.example.test"));
+    for (const name of [privateHost, ip]) {
+      assert.deepEqual(await probe(name, name), { leaf: leaf(privatePair), reused: false });
+      assert.equal(await probe(publicHost, name), 421);
+    }
+    writeFileSync(privatePair.certPath, cert(privateNext));
+    writeFileSync(privatePair.keyPath, readFileSync(privateNext.keyPath));
+    writeFileSync(publicPair.certPath, cert(next));
+    writeFileSync(publicPair.keyPath, readFileSync(next.keyPath));
+    for (const tick of ticks) tick();
+    for (const name of [privateHost, ip]) {
+      assert.deepEqual(await probe(name, name), { leaf: leaf(privateNext), reused: false });
+    }
+    assert.deepEqual(await probe(), { leaf: leaf(next), reused: false });
+    assert.deepEqual(await probe(), { leaf: leaf(next), reused: false });
+    assert.equal(await probe(privateHost), 421);
+  });
+}

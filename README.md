@@ -471,3 +471,12 @@ Compruebe que el descubrimiento devuelva 200 y que POST sin autorización
 devuelva 401. Si CH15 no responde o anuncia otro recurso, se devuelve 502.
 No repita escrituras sin verificar el resultado en AGES. Para revertir, restaure
 la configuración previa de ambos servicios y del cliente, incluido el recurso OAuth.
+## Reanudación de TLS en el modo de doble certificado
+
+En el listener que comparte certificados públicos y privados, CH09 desactiva
+los tickets TLS sin estado y no configura una caché de sesiones del servidor.
+Cada conexión nueva negocia el certificado correspondiente al nombre solicitado.
+Esto evita que una sesión reanudada pierda el nombre SNI o presente el certificado
+privado al validar un origen público. La negociación adicional tiene un costo
+por conexión nueva; las conexiones HTTP persistentes y la renovación de tokens
+OAuth no se desactivan. La configuración de certificado único no cambia.
