@@ -349,5 +349,10 @@ export function createAgesOAuthHandler(options: Options) {
       return error(404);
     } catch {return error(503,"temporarily_unavailable");}
   };
-  return Object.assign(handler,{isPending});
+  function acceptsBearer(value:string) {
+    if (!/^Bearer [a-f0-9]{64}$/.test(value)) return false;
+    const grant=access.get(digest(value.slice(7)));
+    return !!grant && !grant.revoked && grant.expires>now() && grant.accessExpires>now();
+  }
+  return Object.assign(handler,{isPending,acceptsBearer});
 }

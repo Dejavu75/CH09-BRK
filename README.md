@@ -416,3 +416,24 @@ El perfil opcional `BROKER_AGES_OAUTH_SCOPE=ages:public:accounts` incluye las
 operaciones públicas y permite crear cuentas de usuario y reemplazar claves.
 Configure el mismo alcance en CH15 y solicite un consentimiento nuevo. El perfil
 `ages:public:operate` conserva su alcance anterior.
+## Entrada opcional de CH15-AMG
+
+Por defecto, `ENABLE_CH15_MCP=false`: las instalaciones sin MCP no necesitan CH15.
+Para activarlo, configure el login web y OAuth de AGES, `ENABLE_CH15_MCP=true`
+y `CH15_MCP_URL=http://ch15-amg:41045` en CH09. Conecte ambos servicios a una
+red privada de Docker con el alias `ch15-amg` para CH15, sin publicar su puerto.
+Desde CH15, el nombre HTTPS de CH09 debe resolver al broker y su certificado
+debe ser válido. Mantenga el acceso de CH15 a las rutas de contexto OAuth y
+AGES por CH09. No configure la URL de retorno de AGES contra el propio MCP.
+
+Use el mismo emisor HTTPS (sin barra final), alcance y clave privada de integración
+en ambos servicios. Tanto `BROKER_AGES_OAUTH_RESOURCE` como `CH15_OAUTH_RESOURCE`
+deben ser el emisor seguido de `/mcp`. Configure esa URL en el cliente y vuelva
+a autorizarlo. Las concesiones OAuth en memoria no sobreviven al reinicio.
+
+CH09 admite POST JSON en `/mcp` (16 KiB de entrada, 3 MiB de respuesta, sin SSE)
+y GET en `/.well-known/oauth-protected-resource` con o sin sufijo `/mcp`.
+Compruebe que el descubrimiento devuelva 200 y que POST sin autorización
+devuelva 401. Si CH15 no responde o anuncia otro recurso, se devuelve 502.
+No repita escrituras sin verificar el resultado en AGES. Para revertir, restaure
+la configuración previa de ambos servicios y del cliente, incluido el recurso OAuth.

@@ -13,6 +13,7 @@ import { createAgesWebHandler } from "./auth/ages_web";
 import { createAgesOAuthHandler, readAgesOAuthConfig } from "./auth/ages_oauth";
 import { loadServiceKey } from "./auth/service_key";
 import { trustedProxyAddresses } from "./auth/trusted_proxy";
+import { createMcpIngress } from "./routes/ch15_ingress";
 import { BrokerRouter } from "./routes/rou_broker";
 import { agesConnectionPool, resolveBackendConfiguration } from "./services/ages_pool";
 import { configureHeartbeatExtraData } from "./services/heartbeat_metadata";
@@ -52,6 +53,9 @@ const authHttp = createAuthHttp(auth, serviceKey, undefined, verifyMs07BeatCentr
   dualTls ? req => (req.socket as TLSSocket).getX509Certificate() : undefined);
 app.use("/auth", authHttp.routes);
 const agesOAuthConfig = readAgesOAuthConfig(process.env);
+if (process.env.ENABLE_CH15_MCP === "true" && !agesOAuthConfig) {
+  throw new Error("CH15 ingress requires AGES OAuth");
+}
 if (agesOAuthConfig && process.env.BROKER_AGES_WEB_LOGIN_ENABLED !== "true") {
   throw new Error("AGES OAuth requires the AGES web login pilot");
 }
@@ -75,6 +79,8 @@ if (process.env.BROKER_AGES_WEB_LOGIN_ENABLED === "true") {
   if (agesOAuthConfig) {
     oauth = createAgesOAuthHandler({config:agesOAuthConfig,expectedOrigin,
       sessionId:agesWeb.oauthSessionId,access:agesWeb.oauthAccess});
+    const ingress = createMcpIngress(process.env, agesOAuthConfig, expectedOrigin, oauth.acceptsBearer);
+    if (ingress) app.use(ingress);
     app.use((req,res,next) => {
       if (req.path === "/.well-known/oauth-authorization-server" || req.path.startsWith("/oauth/") ||
           req.path === "/ages-web/oauth/context") {void oauth!(req,res); return;}

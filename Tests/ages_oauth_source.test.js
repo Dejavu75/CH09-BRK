@@ -55,7 +55,7 @@ async function fixture(t, scope = "ages:orders:read") {
   const exchange=(code,extra={})=>post('/oauth/token',{grant_type:'authorization_code',code,client_id:config.clientId,
     redirect_uri:redirectUri,resource,code_verifier:verifier,...extra});
   const context=(token,headers={})=>req('/ages-web/oauth/context',{method:'POST',headers:{authorization:'Bearer '+token,'X-CH15-AMG-Key':peerKey,...headers}});
-  return {req,post,authorize,grant,exchange,context,advance:(ms=880000)=>clock+=ms,rotations:()=>rotations};
+  return {acceptsBearer:oauth.acceptsBearer,req,post,authorize,grant,exchange,context,advance:(ms=880000)=>clock+=ms,rotations:()=>rotations};
 }
 
 test('AGES MCP login and permission confirmation use the ecosystem style in Latin American Spanish', async t => {
@@ -382,4 +382,15 @@ for(const oldScope of ['ages:orders:read','ages:articles:read','ages:reports:rea
  if(deny.status===200) assert.equal((await deny.json()).scope,oldScope); else assert.equal(deny.status,400);
  assert.equal((await fresh.authorize({scope:oldScope})).status,400);
  assert.equal((await old.authorize({scope:'ages:public:accounts'})).status,400);
+});
+
+test('MCP ingress accepts only live OAuth access tokens, never refresh tokens',async t=>{
+  const f=await fixture(t,'ages:tables:crud');
+  const grant=await f.grant();
+  const pair=await (await f.exchange(grant.code)).json();
+  assert.equal(f.acceptsBearer('Bearer '+pair.access_token),true);
+  assert.equal(f.acceptsBearer('Bearer '+pair.refresh_token),false);
+  assert.equal(f.acceptsBearer('Bearer '+'a'.repeat(64)),false);
+  f.advance(300001);
+  assert.equal(f.acceptsBearer('Bearer '+pair.access_token),false);
 });
