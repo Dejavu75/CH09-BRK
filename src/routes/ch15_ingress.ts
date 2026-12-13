@@ -54,6 +54,8 @@ export function createMcpIngress(env:NodeJS.ProcessEnv, config:Config|undefined,
       if(req.url!==path) return finish(400);
       const call=path==="/mcp";
       const method=call?"POST":"GET";
+      // Codex probes with GET before its first authenticated POST; this is not an SSE endpoint.
+      if(call && scope==="ages:access" && req.method==="GET" && !acceptsBearer!(req.headers.authorization??"")) return finish(401);
       if(req.method!==method) {
         res.setHeader("allow",method);
         return finish(405);

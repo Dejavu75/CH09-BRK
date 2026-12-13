@@ -348,12 +348,43 @@ Prueba local con AGES simulado, desde fuente, sin generar un build:
 node --experimental-strip-types --test --test-timeout=15000 Tests/ages_web_login_source.test.js
 ```
 
-### Piloto OAuth para CH15-AMG
+### Acceso OAuth de AGES por URL
+
+Configure `BROKER_AGES_OAUTH_SCOPE=ages:access` en CH09 y
+`CH15_OAUTH_SCOPE=ages:access` en CH15. Configure también `ISSUER`, `RESOURCE`
+y `PEER_KEY` del broker como se describe más abajo. Deje `CLIENT_ID` y
+`REDIRECT_URI` vacíos para que Codex se registre al conectar solo con la URL
+HTTPS de `/mcp`, sin parámetros OAuth manuales. Si configura un cliente fijo,
+debe completar esas dos variables y se aplica el mismo alcance único.
+
+El descubrimiento anuncia `POST /oauth/register`. El registro acepta un solo
+callback HTTP canónico en `127.0.0.1`, con puerto explícito no predeterminado y
+ruta `/callback` o `/callback/<identificador>`. No acepta otros destinos,
+credenciales en la URL, consultas ni fragmentos. El cliente es público: no
+recibe un secreto; sus nombres, logotipos y URLs no se usan ni se consultan.
+La autorización utiliza el callback registrado exacto, PKCE S256, `state` y el
+recurso configurado. El código y la renovación pertenecen al mismo cliente;
+omitir el recurso al renovar mantiene la audiencia original.
+
+El alcance `ages:access` es el único anunciado y puede omitirse al autorizar;
+no se admite ningún otro. El usuario inicia sesión en AGES y elige
+**Permitir** o **Denegar**. El acceso conserva la identidad y los permisos
+del usuario autenticado; no habilita perfiles de pruebas ni concede permisos
+adicionales.
+
+El registro en memoria admite JSON de hasta 8 KiB. Acepta hasta 24 intentos
+por dirección y 96 en total por minuto, con un máximo de 192 registros aún no
+autorizados y 1024 en total. Los registros sin uso vencen en diez minutos;
+los activados se conservan durante la vigencia de su autorización. Reiniciar
+el broker invalida los registros y tokens; se requiere reconectar.
+
+### Pilotos OAuth con cliente preinscrito
 
 El broker puede actuar como emisor OAuth para un único cliente público registrado
 localmente. Configurar las cinco variables `BROKER_AGES_OAUTH_*` de `default.env`;
 dejarlas vacías conserva el modo web anterior. Una configuración incompleta o
-insegura impide el inicio. No hay registro dinámico ni fallback de credenciales.
+insegura impide el inicio. Estos perfiles no anuncian el registro dinámico ni
+permiten usar credenciales alternativas.
 
 - `ISSUER`: origen público canónico del broker, sin barra final. La aplicación
   normal exige HTTPS y su validación de origen existente.
@@ -392,6 +423,7 @@ piloto mediante reemplazos de servicios sin autorización separada.
 
 ```powershell
 node --experimental-strip-types --test --test-timeout=15000 Tests/ages_oauth_source.test.js Tests/ages_web_login_source.test.js Tests/ages_web_independent_source.test.js
+node --experimental-strip-types --test --test-timeout=15000 Tests/ages_access_oauth.test.js
 ```
 
 ### Perfil OAuth aislado de artículos
@@ -433,6 +465,8 @@ a autorizarlo. Las concesiones OAuth en memoria no sobreviven al reinicio.
 
 CH09 admite POST JSON en `/mcp` (16 KiB de entrada, 3 MiB de respuesta, sin SSE)
 y GET en `/.well-known/oauth-protected-resource` con o sin sufijo `/mcp`.
+En `ages:access`, un GET no autorizado en `/mcp` inicia el descubrimiento con
+HTTP 401; el transporte autenticado continúa por POST.
 Compruebe que el descubrimiento devuelva 200 y que POST sin autorización
 devuelva 401. Si CH15 no responde o anuncia otro recurso, se devuelve 502.
 No repita escrituras sin verificar el resultado en AGES. Para revertir, restaure
