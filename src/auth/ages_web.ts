@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 export type AgesWebOperation = "login" | "refresh";
@@ -103,6 +103,96 @@ const CLIENT = `
 })();
 `;
 
+// Visual reference: ecosystem/docs/web-login-style.md.
+const LOGIN_STYLE = `body.login-document { margin: 0; min-width: 320px; min-height: 100vh; }
+
+.login-page {
+  box-sizing: border-box;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: #e5e7eb;
+  background: radial-gradient(circle at 18% 18%, rgb(14 116 144 / 34%), transparent 34%),
+    linear-gradient(135deg, #020617, #111827 62%, #0f172a);
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+.login-page * { box-sizing: border-box; }
+.login-page .login-panel {
+  width: min(440px, 100%);
+  padding: clamp(24px, 6vw, 36px);
+  border: 1px solid #334155;
+  border-radius: 12px;
+  background: rgb(17 24 39 / 96%);
+  box-shadow: 0 28px 70px rgb(2 6 23 / 68%);
+}
+
+.login-page .brand-row { display: flex; align-items: center; gap: 12px; }
+.login-page .brand-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border-radius: 10px;
+  background: #164e63;
+  color: #cffafe;
+  font-weight: 750;
+}
+.login-page h1 { margin: 0; font-size: clamp(1.7rem, 4vw, 2.35rem); line-height: 1.08; }
+.login-page .login-form { display: grid; gap: 16px; margin-top: 24px; }
+.login-page .login-form label {
+  display: grid;
+  gap: 7px;
+  color: #cbd5e1;
+  font-size: .83rem;
+  font-weight: 720;
+}
+.login-page input, .login-page button { font: inherit; }
+.login-page input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #475569;
+  border-radius: 8px;
+  outline: none;
+  color: #f8fafc;
+  background: #1e293b;
+}
+.login-page input:focus, .login-page button:focus-visible {
+  outline: 3px solid rgb(34 211 238 / 42%);
+  outline-offset: 2px;
+}
+.login-page .primary-button {
+  display: inline-flex;
+  min-height: 42px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #475569;
+  border-radius: 8px;
+  padding: 9px 15px;
+  color: #f8fafc;
+  background: #155e75;
+  font-weight: 750;
+  cursor: pointer;
+}
+.login-page .primary-button:hover { background: #0e7490; }
+.login-page .primary-button:disabled { cursor: progress; opacity: .62; }`;
+const LOGIN_STYLE_POLICY = "style-src 'sha256-" + createHash("sha256").update(LOGIN_STYLE).digest("base64") + "'";
+const LOGIN_PAGE = `<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Conectar con AGES</title>
+<style>${LOGIN_STYLE}</style></head><body class="login-document">
+<main class="login-page"><section class="login-panel" aria-labelledby="login-title">
+<div class="brand-row"><span class="brand-icon" aria-hidden="true">A</span>
+<div><h1 id="login-title">Conectar con AGES</h1></div></div>
+<form class="login-form" method="post" action="/ages-web/login">
+<label>Usuario GES <input name="usuario" autocomplete="username" required></label>
+<label>Contraseña <input name="contrasena" type="password" autocomplete="current-password" required></label>
+<button class="primary-button" type="submit">Conectar</button>
+</form></section></main></body></html>`;
+
 function page(content: string, script = ""): string {
   return '<!doctype html><html lang="es"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1"><title>Conectar con AGES</title>' +
@@ -147,10 +237,6 @@ export function createAgesWebHandler(options: Options) {
   const now = options.now ?? Date.now;
   const sessions = new Map<string,Session>();
   const attempts = new Map<string,{count:number; until:number}>();
-  const loginForm = page('<form method="post" action="/ages-web/login">' +
-    '<label>Usuario GES <input name="usuario" autocomplete="username" required></label>' +
-    '<label>Contraseña <input name="contrasena" type="password" autocomplete="current-password" required></label>' +
-    '<button type="submit">Conectar</button></form>');
   const connected = page('<p id="session-status">Sesión de AGES iniciada.</p>' +
     '<a id="reconnect" hidden href="/ages-web/">Volver a conectar</a>' +
     '<form id="logout" method="post" action="/ages-web/logout"><button>Cerrar sesión</button></form>',
@@ -207,8 +293,8 @@ export function createAgesWebHandler(options: Options) {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
-    res.setHeader("Content-Security-Policy",
-      "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    const contentSecurityPolicy = "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+    res.setHeader("Content-Security-Policy", contentSecurityPolicy);
     const fail = (status: number) => {
       res.statusCode = status;
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -222,9 +308,12 @@ export function createAgesWebHandler(options: Options) {
       const id = oauthSessionId(req,origin) ?? "";
       const session = sessions.get(id);
       if (req.method === "GET" && path === "/") {
-        if (!session) res.setHeader("Referrer-Policy", "same-origin");
+        if (!session) {
+          res.setHeader("Referrer-Policy", "same-origin");
+          res.setHeader("Content-Security-Policy", contentSecurityPolicy + "; " + LOGIN_STYLE_POLICY);
+        }
         res.setHeader("Content-Type", "text/html; charset=utf-8");
-        res.end(session ? connected : loginForm);
+        res.end(session ? connected : LOGIN_PAGE);
         return;
       }
       if (req.method === "GET" && path === "/client.js") {
