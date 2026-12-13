@@ -120,7 +120,7 @@ const MCP_SCOPE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   [ORDERS_SCOPE]: "consultar pedidos",
   [ARTICLES_SCOPE]: "consultar artículos",
   [REPORTS_SCOPE]: "consultar informes",
-  [PUBLIC_SCOPE]: "consultar datos e informes, realizar operaciones comerciales, modificar inventario, importar documentos y crear, modificar o eliminar registros con los permisos de tu usuario de AGES",
+  [PUBLIC_SCOPE]: "consultar datos e informes, realizar operaciones comerciales, modificar inventario, importar comprobantes y gastos, crear, modificar o eliminar registros y modificar o eliminar cuentas de usuario con los permisos de tu usuario de AGES",
   [TABLE_CRUD_SCOPE]: "consultar, crear, modificar y eliminar registros de tablas con los permisos de tu usuario de AGES",
   [TABLES_SCOPE]: "consultar tablas",
   [VEHICLE_TEST_SCOPE]: "crear, consultar, actualizar y eliminar un tipo de vehículo descartable en el entorno de pruebas",

@@ -346,6 +346,7 @@ test('public AGES operations require separate consent and stay bound across refr
   assert.equal((await f.authorize({scope:'ages:tables:crud'})).status, 400);
   const grant = await f.grant();
   assert.match(grant.page, /operaciones comerciales/);
+  assert.match(grant.page, /eliminar cuentas de usuario/);
   const tokens = await (await f.exchange(grant.code)).json();
   assert.equal(tokens.scope, scope);
   const renew = () => f.post('/oauth/token', {grant_type:'refresh_token',
