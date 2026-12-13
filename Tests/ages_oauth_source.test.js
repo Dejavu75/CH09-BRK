@@ -50,13 +50,57 @@ async function fixture(t, scope = "ages:orders:read") {
     assert.equal(approval.status,303); const location=new URL(approval.headers.get('location'));
     assert.equal(location.origin+location.pathname,redirectUri); assert.equal(location.searchParams.get('state'),'original-state');
     assert.equal(location.searchParams.get('iss'),issuer);
-    return {code:location.searchParams.get('code'),cookie,pending,csrf};
+    return {code:location.searchParams.get('code'),cookie,pending,csrf,page};
   }
   const exchange=(code,extra={})=>post('/oauth/token',{grant_type:'authorization_code',code,client_id:config.clientId,
     redirect_uri:redirectUri,resource,code_verifier:verifier,...extra});
   const context=(token,headers={})=>req('/ages-web/oauth/context',{method:'POST',headers:{authorization:'Bearer '+token,'X-CH15-AMG-Key':peerKey,...headers}});
   return {req,post,authorize,grant,exchange,context,advance:(ms=880000)=>clock+=ms,rotations:()=>rotations};
 }
+
+test('AGES MCP login and permission confirmation use the ecosystem style in Latin American Spanish', async t => {
+  const f = await fixture(t);
+  const initial = await f.authorize();
+  const loginPage = await initial.text();
+  function assertModulePage(response, html) {
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /^text\/html; charset=utf-8$/);
+    assert.match(html, /<html lang="es-419">/);
+    assert.match(html, /<h1 id="login-title">AGES MCP<\/h1>/);
+    assert.match(html, /name="viewport"/);
+    assert.match(html, /class="login-panel"/);
+    const css = /<style>([\s\S]*?)<\/style>/.exec(html)?.[1];
+    assert.ok(css);
+    assert.match(css, /width: min\(440px, 100%\)/);
+    assert.match(css, /radial-gradient/);
+    const hash = createHash('sha256').update(css).digest('base64');
+    assert.equal(response.headers.get('content-security-policy'),
+      "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' " +
+      new URL(redirectUri).origin + "; style-src 'sha256-" + hash + "'");
+    assert.doesNotMatch(html, />\s*(?:Allow|Cancel|Deny|Sign in|Password)\b/i);
+  }
+  assertModulePage(initial, loginPage);
+  assert.match(loginPage, /<label>Usuario GES <input name="usuario" autocomplete="username" required>/);
+  assert.match(loginPage, /<label>Contraseña <input name="contrasena" type="password" autocomplete="current-password" required>/);
+  assert.match(loginPage, />Ingresar<\/button>/);
+  const pending = /name="oauth_request" value="([a-f0-9]{64})"/.exec(loginPage)[1];
+  const login = await f.post('/ages-web/login', {usuario:'synthetic',contrasena:'synthetic-pass',oauth_request:pending}, {origin:issuer});
+  assert.equal(login.status, 303);
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const consent = await f.req(login.headers.get('location'), {headers:{cookie}});
+  const consentPage = await consent.text();
+  assertModulePage(consent, consentPage);
+  assert.match(consentPage, /Confirmar autorización/);
+  assert.match(consentPage, /consultar pedidos/);
+  assert.match(consentPage, /Permiso: <code>ages:orders:read<\/code>/);
+  assert.match(consentPage, /name="decision" value="allow">Permitir<\/button>/);
+  assert.match(consentPage, /name="decision" value="deny">Denegar<\/button>/);
+  const standalone = await f.req('/ages-web/');
+  assert.equal(standalone.status, 200);
+  const standalonePage = await standalone.text();
+  assert.match(standalonePage, /<h1 id="login-title">Conectar con AGES<\/h1>/);
+  assert.doesNotMatch(standalonePage, /AGES MCP|oauth_request|name="decision"/);
+});
 
 test('OAuth boundaries: exact registration, PKCE, resource and scope; no redirect on invalid request',async t=>{
   const f=await fixture(t);
@@ -223,6 +267,7 @@ test('Article fixture grants require explicit opt-in and scope binding',async t=
  const f=await fixture(t,scope);
  assert.equal((await f.authorize({scope:'ages:articles:read'})).status,400);
  const g=await f.grant(),r=await f.exchange(g.code);
+ assert.match(g.page, /registros descartables configurados explícitamente en el entorno de pruebas/);
  assert.equal(r.status,200);
  const pair=await r.json();
  assert.equal(pair.scope,scope);
@@ -239,6 +284,7 @@ test('customer reference OAuth scope requires a separate explicit grant',async t
   const f=await fixture(t,scope);
   assert.equal((await f.authorize({scope:'ages:article-fixtures:test-crud'})).status,400);
   const g=await f.grant();const reply=await f.exchange(g.code);
+  assert.match(g.page, /registros descartables de referencia de clientes configurados para pruebas/);
   assert.equal(reply.status,200);assert.equal((await reply.json()).scope,scope);
 });
 
@@ -252,6 +298,7 @@ test('cost-center OAuth grants are explicitly enabled and isolated',async t=>{
   const f=await fixture(t,scope);
   assert.equal((await f.authorize({scope:'ages:customer-reference:test-crud'})).status,400);
   const g=await f.grant();const reply=await f.exchange(g.code);
+  assert.match(g.page, /centros y subcentros de costo descartables configurados para pruebas/);
   assert.equal(reply.status,200);assert.equal((await reply.json()).scope,scope);
 });
 

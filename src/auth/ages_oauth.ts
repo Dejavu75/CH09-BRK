@@ -31,6 +31,113 @@ const validOpaque = (value: string) => /^[a-f0-9]{64}$/.test(value);
 const safeEqual = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const loopback = (url: URL) => ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
 
+// Visual reference: ecosystem/docs/web-login-style.md.
+const MCP_PAGE_STYLE = `body.login-document { margin: 0; min-width: 320px; min-height: 100vh; }
+
+.login-page {
+  box-sizing: border-box;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: #e5e7eb;
+  background: radial-gradient(circle at 18% 18%, rgb(14 116 144 / 34%), transparent 34%),
+    linear-gradient(135deg, #020617, #111827 62%, #0f172a);
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+.login-page * { box-sizing: border-box; }
+.login-page .login-panel {
+  width: min(440px, 100%);
+  padding: clamp(24px, 6vw, 36px);
+  border: 1px solid #334155;
+  border-radius: 12px;
+  background: rgb(17 24 39 / 96%);
+  box-shadow: 0 28px 70px rgb(2 6 23 / 68%);
+}
+
+.login-page .brand-row { display: flex; align-items: center; gap: 12px; }
+.login-page .brand-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border-radius: 10px;
+  background: #164e63;
+  color: #cffafe;
+  font-weight: 750;
+}
+.login-page h1 { margin: 0; font-size: clamp(1.7rem, 4vw, 2.35rem); line-height: 1.08; }
+.login-page .login-form { display: grid; gap: 16px; margin-top: 24px; }
+.login-page .login-form label {
+  display: grid;
+  gap: 7px;
+  color: #cbd5e1;
+  font-size: .83rem;
+  font-weight: 720;
+}
+.login-page input, .login-page button { font: inherit; }
+.login-page input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #475569;
+  border-radius: 8px;
+  outline: none;
+  color: #f8fafc;
+  background: #1e293b;
+}
+.login-page input:focus, .login-page button:focus-visible {
+  outline: 3px solid rgb(34 211 238 / 42%);
+  outline-offset: 2px;
+}
+.login-page .primary-button {
+  display: inline-flex;
+  min-height: 42px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #475569;
+  border-radius: 8px;
+  padding: 9px 15px;
+  color: #f8fafc;
+  background: #155e75;
+  font-weight: 750;
+  cursor: pointer;
+}
+.login-page .primary-button:hover { background: #0e7490; }
+.login-page .primary-button:disabled { cursor: progress; opacity: .62; }
+.login-page .consent-title { margin: 0; font-size: 1.12rem; }
+.login-page .consent-copy { margin: 0; color: #cbd5e1; line-height: 1.45; }
+.login-page .consent-copy code { overflow-wrap: anywhere; }
+.login-page .secondary-button { background: #1e293b; }
+.login-page .secondary-button:hover { background: #334155; }`;
+const MCP_STYLE_POLICY = "style-src 'sha256-" + createHash("sha256").update(MCP_PAGE_STYLE).digest("base64") + "'";
+const MCP_SCOPE_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  [ORDERS_SCOPE]: "consultar pedidos",
+  [ARTICLES_SCOPE]: "consultar artículos",
+  [REPORTS_SCOPE]: "consultar informes",
+  [TABLES_SCOPE]: "consultar tablas",
+  [VEHICLE_TEST_SCOPE]: "crear, consultar, actualizar y eliminar un tipo de vehículo descartable en el entorno de pruebas",
+  [CUSTOMER_CATEGORY_TEST_SCOPE]: "crear, consultar, actualizar y eliminar una categoría de cliente descartable en el entorno de pruebas",
+  [ARTICLE_FIXTURE_TEST_SCOPE]: "crear, consultar, actualizar y eliminar los registros descartables configurados explícitamente en el entorno de pruebas",
+  [CUSTOMER_REFERENCE_TEST_SCOPE]: "crear, consultar, actualizar y eliminar los registros descartables de referencia de clientes configurados para pruebas",
+  [COST_CENTER_TEST_SCOPE]: "crear, consultar, actualizar y eliminar los centros y subcentros de costo descartables configurados para pruebas",
+  [FREIGHT_CARRIER_TEST_SCOPE]: "crear, consultar, actualizar y eliminar el transportista descartable configurado para pruebas",
+  [ISOLATED_FIXTURE_TEST_SCOPE]: "probar los registros descartables de vendedores y líneas de artículos en una copia de datos verificada",
+};
+
+function mcpPage(content: string): string {
+  return `<!doctype html><html lang="es-419"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>AGES MCP</title>
+<style>${MCP_PAGE_STYLE}</style></head><body class="login-document">
+<main class="login-page"><section class="login-panel" aria-labelledby="login-title">
+<div class="brand-row"><span class="brand-icon" aria-hidden="true">A</span>
+<div><h1 id="login-title">AGES MCP</h1></div></div>
+${content}</section></main></body></html>`;
+}
+
 function validateConfig(config: AgesOAuthConfig): AgesOAuthConfig {
   if (config.scope !== undefined && ![ORDERS_SCOPE, ARTICLES_SCOPE, REPORTS_SCOPE, TABLES_SCOPE, VEHICLE_TEST_SCOPE, CUSTOMER_CATEGORY_TEST_SCOPE, ARTICLE_FIXTURE_TEST_SCOPE, CUSTOMER_REFERENCE_TEST_SCOPE, COST_CENTER_TEST_SCOPE, FREIGHT_CARRIER_TEST_SCOPE, ISOLATED_FIXTURE_TEST_SCOPE].includes(config.scope)) {
     throw new Error("Invalid AGES OAuth scope");
@@ -109,7 +216,8 @@ export function createAgesOAuthHandler(options: Options) {
   const handler = async (req: IncomingMessage, res: ServerResponse) => {
     res.setHeader("Cache-Control", "no-store"); res.setHeader("Pragma", "no-cache");
     res.setHeader("Referrer-Policy", "no-referrer"); res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' " + new URL(config.redirectUri).origin);
+    const contentSecurityPolicy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' " + new URL(config.redirectUri).origin;
+    res.setHeader("Content-Security-Policy", contentSecurityPolicy);
     const json = (status: number, value: unknown) => {
       res.statusCode = status; res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(value));
     };
@@ -162,14 +270,21 @@ export function createAgesOAuthHandler(options: Options) {
         const session = options.sessionId(req,config.issuer);
         res.setHeader("Referrer-Policy", "same-origin");
         res.setHeader("Content-Type", "text/html; charset=utf-8");
-        const head = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Connect AGES to CH15</title><main><h1>Connect AGES to CH15</h1>';
-        if (!session) return res.end(head + '<form method="post" action="/ages-web/login"><input type="hidden" name="oauth_request" value="' + id + '">' +
-          '<label>GES user <input name="usuario" autocomplete="username" required></label><label>Password <input name="contrasena" type="password" autocomplete="current-password" required></label>' +
-          '<button>Sign in</button></form></main></html>');
+        res.setHeader("Content-Security-Policy", contentSecurityPolicy + "; " + MCP_STYLE_POLICY);
+        if (!session) return res.end(mcpPage(`<form class="login-form" method="post" action="/ages-web/login">
+<input type="hidden" name="oauth_request" value="${id}">
+<label>Usuario GES <input name="usuario" autocomplete="username" required></label>
+<label>Contraseña <input name="contrasena" type="password" autocomplete="current-password" required></label>
+<button class="primary-button" type="submit">Ingresar</button></form>`));
         const csrf = opaque(); value.session = session; value.csrf = digest(csrf);
-        return res.end(head + (scope === ISOLATED_FIXTURE_TEST_SCOPE ? '<p>Allow this client to test disposable seller and article-line fixtures in a verified data copy? Scope: ages:isolated-fixtures:test-crud.</p>' : scope === FREIGHT_CARRIER_TEST_SCOPE ? '<p>Allow this client to create, read, update and delete the configured disposable freight carrier in testing? Scope: ages:freight-carriers:test-crud.</p>' : scope === COST_CENTER_TEST_SCOPE ? '<p>Allow this client to create, read, update and delete the configured disposable cost centers and subcenters in testing? Scope: ages:cost-centers:test-crud.</p>' : scope === CUSTOMER_REFERENCE_TEST_SCOPE ? '<p>Allow this client to create, read, update and delete the configured disposable customer reference records in testing? Scope: ages:customer-reference:test-crud.</p>' : scope === ARTICLE_FIXTURE_TEST_SCOPE ? '<p>Allow this client to create, read, update and delete the explicitly configured disposable records in testing? Scope: ages:article-fixtures:test-crud.</p>' : scope === CUSTOMER_CATEGORY_TEST_SCOPE ? '<p>Allow this client to create, read, update and delete one disposable testing customer category? Scope: ages:customer-categories:test-crud.</p>' : scope === VEHICLE_TEST_SCOPE ? '<p>Allow this client to create, read, update and delete one disposable testing vehicle type? Scope: ages:vehicle-types:test-crud.</p>' : '<p>Allow this local client to read ' + (scope === TABLES_SCOPE ? "tables" : scope === REPORTS_SCOPE ? "reports" : scope === ARTICLES_SCOPE ? "articles" : "orders") + ' through CH15? Scope: ' + scope + '.</p>') +
-          '<form method="post" action="/oauth/authorize"><input type="hidden" name="request" value="'+id+'"><input type="hidden" name="csrf" value="'+csrf+'">' +
-          '<button name="decision" value="allow">Allow</button><button name="decision" value="deny">Deny</button></form></main></html>');
+        return res.end(mcpPage(`<form class="login-form" method="post" action="/oauth/authorize">
+<h2 class="consent-title">Confirmar autorización</h2>
+<p class="consent-copy">¿Permitir que esta aplicación pueda ${MCP_SCOPE_DESCRIPTIONS[scope]} a través de AGES MCP?</p>
+<p class="consent-copy">Permiso: <code>${scope}</code></p>
+<input type="hidden" name="request" value="${id}"><input type="hidden" name="csrf" value="${csrf}">
+<button class="primary-button" type="submit" name="decision" value="allow">Permitir</button>
+<button class="primary-button secondary-button" type="submit" name="decision" value="deny">Denegar</button>
+</form>`));
       }
       if (path === "/oauth/authorize" && req.method === "POST" && !url.search) {
         if (req.headers.origin !== config.issuer) return error(403);
