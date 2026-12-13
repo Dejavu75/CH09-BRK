@@ -357,3 +357,29 @@ test('public AGES operations require separate consent and stay bound across refr
   assert.equal((await (await f.context(renewed.access_token)).json()).scope, scope);
   assert.equal((await renew()).status, 400);
 });
+
+test('account creation and password replacement are explicitly consented and isolated',async t=>{
+  const scope='ages:public:accounts';
+  const f=await fixture(t,scope);
+  const old=await fixture(t,'ages:public:operate');
+  assert.equal((await old.authorize({scope})).status,400);
+  assert.equal((await f.authorize({scope:'ages:public:operate'})).status,400);
+  const g=await f.grant();
+  assert.match(g.page,/crear cuentas de usuario y reemplazar sus claves/);
+  const tokens=await (await f.exchange(g.code)).json();
+  assert.equal(tokens.scope,scope);
+  const renewed=await (await f.post('/oauth/token',{grant_type:'refresh_token',
+    refresh_token:tokens.refresh_token,client_id:config.clientId,resource})).json();
+  assert.equal(renewed.scope,scope);
+  assert.equal((await (await f.context(renewed.access_token)).json()).scope,scope);
+});
+
+for(const oldScope of ['ages:orders:read','ages:articles:read','ages:reports:read','ages:tables:read','ages:tables:crud','ages:public:operate']) test('scope never elevates '+oldScope,async t=>{
+ const old=await fixture(t,oldScope), fresh=await fixture(t,'ages:public:accounts');
+ const g=await old.grant();
+ const deny=await old.exchange(g.code,{scope:'ages:public:accounts'});
+ // A token request may ignore scope per OAuth; it must never upgrade the grant.
+ if(deny.status===200) assert.equal((await deny.json()).scope,oldScope); else assert.equal(deny.status,400);
+ assert.equal((await fresh.authorize({scope:oldScope})).status,400);
+ assert.equal((await old.authorize({scope:'ages:public:accounts'})).status,400);
+});

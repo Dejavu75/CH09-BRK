@@ -411,3 +411,8 @@ en el gateway correspondiente. Es un perfil de lectura y escritura: requiere
 un nuevo consentimiento y conserva la identidad del usuario durante la renovación.
 No habilita rutas arbitrarias ni amplía los permisos de AGES. Los perfiles
 anteriores, incluido `ages:tables:crud`, no otorgan este alcance.
+
+El perfil opcional `BROKER_AGES_OAUTH_SCOPE=ages:public:accounts` incluye las
+operaciones públicas y permite crear cuentas de usuario y reemplazar claves.
+Configure el mismo alcance en CH15 y solicite un consentimiento nuevo. El perfil
+`ages:public:operate` conserva su alcance anterior.

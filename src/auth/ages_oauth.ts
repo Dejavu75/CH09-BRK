@@ -15,6 +15,7 @@ type Grant = {session: string; expires: number; accessHash: string; refreshHash:
 const ORDERS_SCOPE = "ages:orders:read";
 const ARTICLES_SCOPE = "ages:articles:read";
 const REPORTS_SCOPE = "ages:reports:read";
+const ACCOUNT_SCOPE = "ages:public:accounts";
 const PUBLIC_SCOPE = "ages:public:operate";
 const TABLE_CRUD_SCOPE = "ages:tables:crud";
 const TABLES_SCOPE = "ages:tables:read";
@@ -120,6 +121,7 @@ const MCP_SCOPE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   [ORDERS_SCOPE]: "consultar pedidos",
   [ARTICLES_SCOPE]: "consultar artículos",
   [REPORTS_SCOPE]: "consultar informes",
+  [ACCOUNT_SCOPE]: "consultar datos e informes, realizar operaciones comerciales, modificar inventario, importar comprobantes y gastos, crear, modificar o eliminar registros, modificar o eliminar cuentas de usuario, crear cuentas de usuario y reemplazar sus claves con los permisos de tu usuario de AGES",
   [PUBLIC_SCOPE]: "consultar datos e informes, realizar operaciones comerciales, modificar inventario, importar comprobantes y gastos, crear, modificar o eliminar registros y modificar o eliminar cuentas de usuario con los permisos de tu usuario de AGES",
   [TABLE_CRUD_SCOPE]: "consultar, crear, modificar y eliminar registros de tablas con los permisos de tu usuario de AGES",
   [TABLES_SCOPE]: "consultar tablas",
@@ -143,7 +145,7 @@ ${content}</section></main></body></html>`;
 }
 
 function validateConfig(config: AgesOAuthConfig): AgesOAuthConfig {
-  if (config.scope !== undefined && ![ORDERS_SCOPE, ARTICLES_SCOPE, REPORTS_SCOPE, TABLES_SCOPE, TABLE_CRUD_SCOPE, PUBLIC_SCOPE, VEHICLE_TEST_SCOPE, CUSTOMER_CATEGORY_TEST_SCOPE, ARTICLE_FIXTURE_TEST_SCOPE, CUSTOMER_REFERENCE_TEST_SCOPE, COST_CENTER_TEST_SCOPE, FREIGHT_CARRIER_TEST_SCOPE, ISOLATED_FIXTURE_TEST_SCOPE].includes(config.scope)) {
+  if (config.scope !== undefined && ![ORDERS_SCOPE, ARTICLES_SCOPE, REPORTS_SCOPE, TABLES_SCOPE, TABLE_CRUD_SCOPE, PUBLIC_SCOPE, ACCOUNT_SCOPE, VEHICLE_TEST_SCOPE, CUSTOMER_CATEGORY_TEST_SCOPE, ARTICLE_FIXTURE_TEST_SCOPE, CUSTOMER_REFERENCE_TEST_SCOPE, COST_CENTER_TEST_SCOPE, FREIGHT_CARRIER_TEST_SCOPE, ISOLATED_FIXTURE_TEST_SCOPE].includes(config.scope)) {
     throw new Error("Invalid AGES OAuth scope");
   }
   if (config.scope === VEHICLE_TEST_SCOPE && config.allowTestVehicleWrites !== true) throw new Error("Testing vehicle writes are disabled");
