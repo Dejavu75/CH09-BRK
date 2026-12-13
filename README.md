@@ -393,3 +393,9 @@ piloto mediante reemplazos de servicios sin autorización separada.
 ```powershell
 node --experimental-strip-types --test --test-timeout=15000 Tests/ages_oauth_source.test.js Tests/ages_web_login_source.test.js Tests/ages_web_independent_source.test.js
 ```
+
+### Perfil OAuth aislado de artículos
+
+`BROKER_AGES_OAUTH_SCOPE=ages:articles:read` habilita un perfil dedicado de lectura de artículos para CH15-AMG. Sin esta variable se conserva `ages:orders:read`. Configura el mismo alcance en CH15-AMG y usa una autorización nueva para el perfil de artículos.
+
+El perfil aislado BROKER_AGES_OAUTH_SCOPE=ages:reports:read solicita consentimiento separado para reportes y mantiene el alcance durante la renovación. No amplía las autorizaciones existentes de artículos o pedidos.

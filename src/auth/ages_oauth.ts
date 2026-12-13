@@ -1,7 +1,7 @@
 import {createHash, randomBytes, timingSafeEqual} from "node:crypto";
 import type {IncomingMessage, ServerResponse} from "node:http";
 
-export type AgesOAuthConfig = {issuer: string; resource: string; clientId: string; redirectUri: string; peerKey: string};
+export type AgesOAuthConfig = {issuer: string; resource: string; clientId: string; redirectUri: string; peerKey: string; scope?: string; allowTestVehicleWrites?: boolean; allowTestCustomerCategoryWrites?: boolean; allowTestArticleFixtures?: boolean; allowTestCustomerReferences?: boolean; allowTestCostCenterFixtures?: boolean; allowTestFreightCarriers?: boolean; allowTestIsolatedFixtures?: boolean};
 type Options = {
   config: AgesOAuthConfig;
   expectedOrigin: (req: IncomingMessage) => string | undefined;
@@ -12,7 +12,17 @@ type Options = {
 type Pending = {challenge: string; state: string; expires: number; session?: string; csrf?: string};
 type Code = {session: string; challenge: string; expires: number};
 type Grant = {session: string; expires: number; accessHash: string; refreshHash: string; accessExpires: number; revoked?: boolean};
-const SCOPE = "ages:orders:read";
+const ORDERS_SCOPE = "ages:orders:read";
+const ARTICLES_SCOPE = "ages:articles:read";
+const REPORTS_SCOPE = "ages:reports:read";
+const TABLES_SCOPE = "ages:tables:read";
+const VEHICLE_TEST_SCOPE = "ages:vehicle-types:test-crud";
+const CUSTOMER_CATEGORY_TEST_SCOPE = "ages:customer-categories:test-crud";
+const ARTICLE_FIXTURE_TEST_SCOPE = "ages:article-fixtures:test-crud";
+const CUSTOMER_REFERENCE_TEST_SCOPE = "ages:customer-reference:test-crud";
+const COST_CENTER_TEST_SCOPE = "ages:cost-centers:test-crud";
+const FREIGHT_CARRIER_TEST_SCOPE = "ages:freight-carriers:test-crud";
+const ISOLATED_FIXTURE_TEST_SCOPE = "ages:isolated-fixtures:test-crud";
 const CAP = 1024;
 const ACCESS_MS = 300_000;
 const opaque = () => randomBytes(32).toString("hex");
@@ -22,6 +32,16 @@ const safeEqual = (a: string, b: string) => a.length === b.length && timingSafeE
 const loopback = (url: URL) => ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
 
 function validateConfig(config: AgesOAuthConfig): AgesOAuthConfig {
+  if (config.scope !== undefined && ![ORDERS_SCOPE, ARTICLES_SCOPE, REPORTS_SCOPE, TABLES_SCOPE, VEHICLE_TEST_SCOPE, CUSTOMER_CATEGORY_TEST_SCOPE, ARTICLE_FIXTURE_TEST_SCOPE, CUSTOMER_REFERENCE_TEST_SCOPE, COST_CENTER_TEST_SCOPE, FREIGHT_CARRIER_TEST_SCOPE, ISOLATED_FIXTURE_TEST_SCOPE].includes(config.scope)) {
+    throw new Error("Invalid AGES OAuth scope");
+  }
+  if (config.scope === VEHICLE_TEST_SCOPE && config.allowTestVehicleWrites !== true) throw new Error("Testing vehicle writes are disabled");
+  if (config.scope === CUSTOMER_CATEGORY_TEST_SCOPE && config.allowTestCustomerCategoryWrites !== true) throw new Error("Testing customer category writes are disabled");
+  if (config.scope === ARTICLE_FIXTURE_TEST_SCOPE && config.allowTestArticleFixtures !== true) throw new Error("Testing article fixtures are disabled");
+  if (config.scope === CUSTOMER_REFERENCE_TEST_SCOPE && config.allowTestCustomerReferences !== true) throw new Error("Customer reference fixtures are disabled");
+  if (config.scope === COST_CENTER_TEST_SCOPE && config.allowTestCostCenterFixtures !== true) throw new Error("Cost center fixtures are disabled");
+  if (config.scope === FREIGHT_CARRIER_TEST_SCOPE && config.allowTestFreightCarriers !== true) throw new Error("Freight carrier fixtures are disabled");
+  if (config.scope === ISOLATED_FIXTURE_TEST_SCOPE && config.allowTestIsolatedFixtures !== true) throw new Error("Isolated fixtures are disabled");
   const issuer = new URL(config.issuer), resource = new URL(config.resource), redirect = new URL(config.redirectUri);
   const transport = (url: URL) => url.protocol === "https:" || (url.protocol === "http:" && loopback(url));
   if (!transport(issuer) || issuer.origin !== config.issuer || !transport(resource) || resource.username || resource.password ||
@@ -38,7 +58,7 @@ export function readAgesOAuthConfig(env: Record<string, string | undefined>): Ag
     env.BROKER_AGES_OAUTH_REDIRECT_URI, env.BROKER_AGES_OAUTH_PEER_KEY];
   if (values.every(value => !value)) return;
   if (values.some(value => !value)) throw new Error("Incomplete AGES OAuth pilot configuration");
-  return validateConfig({issuer:values[0]!,resource:values[1]!,clientId:values[2]!,redirectUri:values[3]!,peerKey:values[4]!});
+  return validateConfig({issuer:values[0]!,resource:values[1]!,clientId:values[2]!,redirectUri:values[3]!,peerKey:values[4]!, ...(env.BROKER_AGES_OAUTH_SCOPE === undefined ? {} : {scope:env.BROKER_AGES_OAUTH_SCOPE}),...(env.BROKER_AGES_OAUTH_SCOPE === VEHICLE_TEST_SCOPE ? {allowTestVehicleWrites:env.BROKER_ENABLE_TEST_VEHICLE_WRITES === "true"} : {}),...(env.BROKER_AGES_OAUTH_SCOPE === CUSTOMER_CATEGORY_TEST_SCOPE ? {allowTestCustomerCategoryWrites:env.BROKER_ENABLE_TEST_CUSTOMER_CATEGORY_WRITES === "true"} : {}),...(env.BROKER_AGES_OAUTH_SCOPE === ARTICLE_FIXTURE_TEST_SCOPE ? {allowTestArticleFixtures:env.BROKER_ENABLE_TEST_ARTICLE_FIXTURES === "true"} : {}), ...(env.BROKER_AGES_OAUTH_SCOPE === CUSTOMER_REFERENCE_TEST_SCOPE ? {allowTestCustomerReferences:env.BROKER_ENABLE_TEST_CUSTOMER_REFERENCES === "true"} : {}), ...(env.BROKER_AGES_OAUTH_SCOPE === COST_CENTER_TEST_SCOPE ? {allowTestCostCenterFixtures:env.BROKER_ENABLE_TEST_COST_CENTER_FIXTURES === "true"} : {}), ...(env.BROKER_AGES_OAUTH_SCOPE === FREIGHT_CARRIER_TEST_SCOPE ? {allowTestFreightCarriers:env.BROKER_ENABLE_TEST_FREIGHT_CARRIERS === "true"} : {}), ...(env.BROKER_AGES_OAUTH_SCOPE === ISOLATED_FIXTURE_TEST_SCOPE ? {allowTestIsolatedFixtures:env.BROKER_ENABLE_TEST_ISOLATED_FIXTURES === "true"} : {})});
 }
 
 async function form(req: IncomingMessage): Promise<URLSearchParams | undefined> {
@@ -59,6 +79,7 @@ function only(params: URLSearchParams, allowed: string[]): boolean {
 
 export function createAgesOAuthHandler(options: Options) {
   const config = validateConfig(options.config);
+  const scope = config.scope ?? ORDERS_SCOPE;
   const now = options.now ?? Date.now;
   const pending = new Map<string, Pending>(), codes = new Map<string, Code>();
   const access = new Map<string, Grant>(), refresh = new Map<string, Grant>();
@@ -82,7 +103,7 @@ export function createAgesOAuthHandler(options: Options) {
     grant.accessHash = digest(token); grant.refreshHash = digest(renewal);
     grant.accessExpires = Math.min(now() + ACCESS_MS, grant.expires);
     access.set(grant.accessHash, grant); refresh.set(grant.refreshHash, grant);
-    return {access_token:token,refresh_token:renewal,token_type:"Bearer",scope:SCOPE,
+    return {access_token:token,refresh_token:renewal,token_type:"Bearer",scope:scope,
       expires_in:Math.floor((grant.accessExpires - now()) / 1000)};
   }
   const handler = async (req: IncomingMessage, res: ServerResponse) => {
@@ -104,7 +125,7 @@ export function createAgesOAuthHandler(options: Options) {
         return json(200, {issuer:config.issuer,authorization_endpoint:config.issuer + "/oauth/authorize",
           token_endpoint:config.issuer + "/oauth/token",response_types_supported:["code"],
           grant_types_supported:["authorization_code","refresh_token"],token_endpoint_auth_methods_supported:["none"],
-          code_challenge_methods_supported:["S256"],scopes_supported:[SCOPE]});
+          code_challenge_methods_supported:["S256"],scopes_supported:[scope]});
       }
       if (path === "/ages-web/oauth/context") {
         const key = req.headers["x-ch15-amg-key"], bearer = req.headers.authorization;
@@ -116,7 +137,7 @@ export function createAgesOAuthHandler(options: Options) {
         // Recheck after awaiting custody: logout/refresh may invalidate this OAuth access token.
         if (!token || !/^au1\.[a-f0-9]{64}\.[a-f0-9]{64}$/.test(token) || access.get(digest(bearer.slice(7))) !== grant ||
             grant.revoked || grant.accessExpires <= now() || grant.expires <= now()) {if (!token) revoke(grant); return error(401,"invalid_token");}
-        return json(200,{ages_user_token:token});
+        return json(200,scope !== ORDERS_SCOPE ? {ages_user_token:token,scope} : {ages_user_token:token});
       }
       const rateKey = req.socket.remoteAddress ?? "unknown";
       const attempt = attempts.get(rateKey) ?? {count:0,expires:now()+60_000};
@@ -131,7 +152,7 @@ export function createAgesOAuthHandler(options: Options) {
           const q = url.searchParams;
           if (!only(q,["response_type","client_id","redirect_uri","resource","scope","state","code_challenge","code_challenge_method"]) ||
               q.get("response_type") !== "code" || q.get("client_id") !== config.clientId || q.get("redirect_uri") !== config.redirectUri ||
-              q.get("resource") !== config.resource || q.get("scope") !== SCOPE || q.get("code_challenge_method") !== "S256" ||
+              q.get("resource") !== config.resource || q.get("scope") !== scope || q.get("code_challenge_method") !== "S256" ||
               !/^[A-Za-z0-9_-]{43}$/.test(q.get("code_challenge") ?? "") || !q.get("state") || q.get("state")!.length > 1024) return error();
           if (pending.size >= CAP) return error(503,"temporarily_unavailable");
           id = opaque(); value = {challenge:q.get("code_challenge")!,state:q.get("state")!,expires:now()+300_000};
@@ -146,7 +167,7 @@ export function createAgesOAuthHandler(options: Options) {
           '<label>GES user <input name="usuario" autocomplete="username" required></label><label>Password <input name="contrasena" type="password" autocomplete="current-password" required></label>' +
           '<button>Sign in</button></form></main></html>');
         const csrf = opaque(); value.session = session; value.csrf = digest(csrf);
-        return res.end(head + '<p>Allow this local client to read orders through CH15? Scope: ages:orders:read.</p>' +
+        return res.end(head + (scope === ISOLATED_FIXTURE_TEST_SCOPE ? '<p>Allow this client to test disposable seller and article-line fixtures in a verified data copy? Scope: ages:isolated-fixtures:test-crud.</p>' : scope === FREIGHT_CARRIER_TEST_SCOPE ? '<p>Allow this client to create, read, update and delete the configured disposable freight carrier in testing? Scope: ages:freight-carriers:test-crud.</p>' : scope === COST_CENTER_TEST_SCOPE ? '<p>Allow this client to create, read, update and delete the configured disposable cost centers and subcenters in testing? Scope: ages:cost-centers:test-crud.</p>' : scope === CUSTOMER_REFERENCE_TEST_SCOPE ? '<p>Allow this client to create, read, update and delete the configured disposable customer reference records in testing? Scope: ages:customer-reference:test-crud.</p>' : scope === ARTICLE_FIXTURE_TEST_SCOPE ? '<p>Allow this client to create, read, update and delete the explicitly configured disposable records in testing? Scope: ages:article-fixtures:test-crud.</p>' : scope === CUSTOMER_CATEGORY_TEST_SCOPE ? '<p>Allow this client to create, read, update and delete one disposable testing customer category? Scope: ages:customer-categories:test-crud.</p>' : scope === VEHICLE_TEST_SCOPE ? '<p>Allow this client to create, read, update and delete one disposable testing vehicle type? Scope: ages:vehicle-types:test-crud.</p>' : '<p>Allow this local client to read ' + (scope === TABLES_SCOPE ? "tables" : scope === REPORTS_SCOPE ? "reports" : scope === ARTICLES_SCOPE ? "articles" : "orders") + ' through CH15? Scope: ' + scope + '.</p>') +
           '<form method="post" action="/oauth/authorize"><input type="hidden" name="request" value="'+id+'"><input type="hidden" name="csrf" value="'+csrf+'">' +
           '<button name="decision" value="allow">Allow</button><button name="decision" value="deny">Deny</button></form></main></html>');
       }
@@ -175,7 +196,7 @@ export function createAgesOAuthHandler(options: Options) {
         const retainsAudience = body?.get("grant_type") === "refresh_token" && !body.has("resource");
         if (!body || !only(body,["grant_type","client_id","redirect_uri","code","code_verifier","resource","refresh_token","scope"]) ||
             body.get("client_id") !== config.clientId || (!retainsAudience && body.get("resource") !== config.resource) ||
-            (body.has("scope") && body.get("scope") !== SCOPE)) return error();
+            (body.has("scope") && body.get("scope") !== scope)) return error();
         let grant: Grant;
         if (body.get("grant_type") === "authorization_code") {
           const code = body.get("code") ?? "", verifier = body.get("code_verifier") ?? "";

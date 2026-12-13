@@ -17,12 +17,12 @@ const agesPair = c => ({status:200, body:JSON.stringify({login:'Autorizado',
   AGES_USER_TOKEN:'au1.'+'a'.repeat(64)+'.'+c.repeat(64),
   AGES_REFRESH_TOKEN:'ar1.'+'a'.repeat(64)+'.'+c.repeat(64), expires_in:900})});
 
-async function fixture(t) {
+async function fixture(t, scope = "ages:orders:read") {
   let clock = 0, rotations = 0, oauth;
   const web = createAgesWebHandler({expectedOrigin:()=>issuer, now:()=>clock,
     oauthReturn: id => oauth.isPending(id),
     invoke:async op=>{if(op==='refresh') rotations++; return agesPair(op==='login'?'b':'c');}});
-  oauth = createAgesOAuthHandler({config, expectedOrigin:()=>issuer, now:()=>clock,
+  oauth = createAgesOAuthHandler({config:{...config, scope, ...(scope==='ages:vehicle-types:test-crud'?{allowTestVehicleWrites:true}:{}), ...(scope==='ages:customer-categories:test-crud'?{allowTestCustomerCategoryWrites:true}:{}), ...(scope==='ages:article-fixtures:test-crud'?{allowTestArticleFixtures:true}:{}), ...(scope==='ages:customer-reference:test-crud'?{allowTestCustomerReferences:true}:{}), ...(scope==='ages:cost-centers:test-crud'?{allowTestCostCenterFixtures:true}:{}), ...(scope==='ages:freight-carriers:test-crud'?{allowTestFreightCarriers:true}:{}), ...(scope==='ages:isolated-fixtures:test-crud'?{allowTestIsolatedFixtures:true}:{})}, expectedOrigin:()=>issuer, now:()=>clock,
     sessionId:web.oauthSessionId, access:web.oauthAccess});
   const server = createServer((req,res)=>{
     if(req.url.startsWith('/ages-web/') && !req.url.startsWith('/ages-web/oauth/')) {
@@ -36,7 +36,7 @@ async function fixture(t) {
   const req=(path,init={})=>fetch(base+path,{redirect:'manual',...init});
   const post=(path,form,headers={})=>req(path,{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded',...headers},body:new URLSearchParams(form)});
   const authorize=(extra={},headers={})=>req('/oauth/authorize?'+new URLSearchParams({response_type:'code',client_id:config.clientId,
-    redirect_uri:redirectUri,resource,scope:'ages:orders:read',state:'original-state',code_challenge:challenge,code_challenge_method:'S256',...extra}),{headers});
+    redirect_uri:redirectUri,resource,scope,state:'original-state',code_challenge:challenge,code_challenge_method:'S256',...extra}),{headers});
   async function grant(){
     const initial=await authorize(); assert.equal(initial.status,200);
     const html=await initial.text(); const pending=/name="oauth_request" value="([a-f0-9]+)"/.exec(html)[1];
@@ -44,7 +44,7 @@ async function fixture(t) {
     assert.equal(login.status,303); assert.equal(login.headers.get('location'),'/oauth/authorize?request='+pending);
     const cookie=login.headers.get('set-cookie').split(';')[0];
     const consent=await req(login.headers.get('location'),{headers:{cookie}});
-    const page=await consent.text(); assert.match(page,/ages:orders:read/);
+    const page=await consent.text(); assert.ok(page.includes(scope));
     const csrf=/name="csrf" value="([a-f0-9]+)"/.exec(page)[1];
     const approval=await post('/oauth/authorize',{request:pending,csrf,decision:'allow'},{origin:issuer,cookie});
     assert.equal(approval.status,303); const location=new URL(approval.headers.get('location'));
@@ -152,4 +152,131 @@ test('Refresh without an explicit resource keeps the original CH15 audience',asy
   const ok=await f.post('/oauth/token',renewal);assert.equal(ok.status,200);
   const next=await ok.json();assert.equal((await f.context(next.access_token)).status,200);
   assert.equal(f.rotations(),1);
+});
+
+test('Articles OAuth profile binds consent, token and private context to articles', async t => {
+  const scope = 'ages:articles:read';
+  const f = await fixture(t,scope);
+  const metadata = await (await f.req('/.well-known/oauth-authorization-server')).json();
+  assert.deepEqual(metadata.scopes_supported, [scope]);
+  assert.equal((await f.authorize({scope:'ages:orders:read'})).status,400);
+  const g = await f.grant();
+  const tokens = await (await f.exchange(g.code)).json();
+  assert.equal(tokens.scope, scope);
+  const context = await (await f.context(tokens.access_token)).json();
+  assert.equal(context.scope, scope);
+  assert.match(context.ages_user_token, /^au1\./);
+  const refresh = await f.post('/oauth/token',{grant_type:'refresh_token',refresh_token:tokens.refresh_token,client_id:config.clientId,scope:'ages:orders:read'});
+  assert.equal(refresh.status,400);
+  const next = await (await f.post('/oauth/token',{grant_type:'refresh_token',refresh_token:tokens.refresh_token,client_id:config.clientId})).json();
+  assert.equal(next.scope,scope);
+});
+
+test('Reports scope preserves consent and rejects article or order grants',async t=>{
+ const scope='ages:reports:read',f=await fixture(t,scope);
+ const metadata=await(await f.req('/.well-known/oauth-authorization-server')).json();
+ assert.deepEqual(metadata.scopes_supported,[scope]);
+ assert.equal((await f.authorize({scope:'ages:articles:read'})).status,400);
+ assert.equal((await f.authorize({scope:'ages:orders:read'})).status,400);
+ const grant=await f.grant(),tokens=await(await f.exchange(grant.code)).json();
+ assert.equal(tokens.scope,scope);
+ assert.equal((await(await f.context(tokens.access_token)).json()).scope,scope);
+});
+
+test('Tables scope is explicit in consent and private context',async t=>{
+ const scope='ages:tables:read',f=await fixture(t,scope);
+ assert.deepEqual((await(await f.req('/.well-known/oauth-authorization-server')).json()).scopes_supported,[scope]);
+ assert.equal((await f.authorize({scope:'ages:reports:read'})).status,400);
+ const g=await f.grant(),r=await f.exchange(g.code);
+ assert.equal(r.status,200);
+ const tokens=await r.json();assert.equal(tokens.scope,scope);
+ assert.equal((await(await f.context(tokens.access_token)).json()).scope,scope);
+});
+
+test('Testing vehicle scope needs explicit enablement and cannot reuse table grants',async t=>{
+ const scope='ages:vehicle-types:test-crud';
+ assert.throws(()=>createAgesOAuthHandler({config:{...config,scope}}),/disabled/);
+ const f=await fixture(t,scope);
+ assert.equal((await f.authorize({scope:'ages:tables:read'})).status,400);
+ const g=await f.grant(),r=await f.exchange(g.code);
+ assert.equal(r.status,200);
+ const pair=await r.json();
+ assert.equal(pair.scope,scope);
+ assert.equal((await(await f.context(pair.access_token)).json()).scope,scope);
+});
+
+test('Customer category write scope is opt-in and cannot reuse vehicle grants',async t=>{
+ const scope='ages:customer-categories:test-crud';
+ assert.throws(()=>createAgesOAuthHandler({config:{...config,scope}}),/disabled/);
+ const f=await fixture(t,scope);
+ assert.equal((await f.authorize({scope:'ages:vehicle-types:test-crud'})).status,400);
+ const g=await f.grant(),r=await f.exchange(g.code);
+ assert.equal(r.status,200);
+ const pair=await r.json();
+ assert.equal(pair.scope,scope);
+ assert.equal((await(await f.context(pair.access_token)).json()).scope,scope);
+});
+
+test('Article fixture grants require explicit opt-in and scope binding',async t=>{
+ const scope='ages:article-fixtures:test-crud';
+ assert.throws(()=>createAgesOAuthHandler({config:{...config,scope}}),/disabled/);
+ const f=await fixture(t,scope);
+ assert.equal((await f.authorize({scope:'ages:articles:read'})).status,400);
+ const g=await f.grant(),r=await f.exchange(g.code);
+ assert.equal(r.status,200);
+ const pair=await r.json();
+ assert.equal(pair.scope,scope);
+ assert.equal((await(await f.context(pair.access_token)).json()).scope,scope);
+});
+
+test('customer reference OAuth scope requires a separate explicit grant',async t=>{
+  const scope='ages:customer-reference:test-crud';
+  const env={BROKER_AGES_OAUTH_ISSUER:issuer,BROKER_AGES_OAUTH_RESOURCE:resource,
+    BROKER_AGES_OAUTH_CLIENT_ID:config.clientId,BROKER_AGES_OAUTH_REDIRECT_URI:redirectUri,
+    BROKER_AGES_OAUTH_PEER_KEY:peerKey,BROKER_AGES_OAUTH_SCOPE:scope};
+  assert.throws(()=>readAgesOAuthConfig({...env,BROKER_ENABLE_TEST_ARTICLE_FIXTURES:'true'}),/Customer reference fixtures are disabled/);
+  assert.equal(readAgesOAuthConfig({...env,BROKER_ENABLE_TEST_CUSTOMER_REFERENCES:'true'}).scope,scope);
+  const f=await fixture(t,scope);
+  assert.equal((await f.authorize({scope:'ages:article-fixtures:test-crud'})).status,400);
+  const g=await f.grant();const reply=await f.exchange(g.code);
+  assert.equal(reply.status,200);assert.equal((await reply.json()).scope,scope);
+});
+
+test('cost-center OAuth grants are explicitly enabled and isolated',async t=>{
+  const scope='ages:cost-centers:test-crud';
+  const env={BROKER_AGES_OAUTH_ISSUER:issuer,BROKER_AGES_OAUTH_RESOURCE:resource,
+    BROKER_AGES_OAUTH_CLIENT_ID:config.clientId,BROKER_AGES_OAUTH_REDIRECT_URI:redirectUri,
+    BROKER_AGES_OAUTH_PEER_KEY:peerKey,BROKER_AGES_OAUTH_SCOPE:scope};
+  assert.throws(()=>readAgesOAuthConfig({...env,BROKER_ENABLE_TEST_CUSTOMER_REFERENCES:'true'}),/Cost center fixtures are disabled/);
+  assert.equal(readAgesOAuthConfig({...env,BROKER_ENABLE_TEST_COST_CENTER_FIXTURES:'true'}).scope,scope);
+  const f=await fixture(t,scope);
+  assert.equal((await f.authorize({scope:'ages:customer-reference:test-crud'})).status,400);
+  const g=await f.grant();const reply=await f.exchange(g.code);
+  assert.equal(reply.status,200);assert.equal((await reply.json()).scope,scope);
+});
+
+test('freight OAuth grants require their own explicitly enabled profile',async t=>{
+  const scope='ages:freight-carriers:test-crud';
+  const env={BROKER_AGES_OAUTH_ISSUER:issuer,BROKER_AGES_OAUTH_RESOURCE:resource,
+    BROKER_AGES_OAUTH_CLIENT_ID:config.clientId,BROKER_AGES_OAUTH_REDIRECT_URI:redirectUri,
+    BROKER_AGES_OAUTH_PEER_KEY:peerKey,BROKER_AGES_OAUTH_SCOPE:scope};
+  assert.throws(()=>readAgesOAuthConfig({...env,BROKER_ENABLE_TEST_VEHICLE_WRITES:'true'}),/Freight carrier fixtures are disabled/);
+  assert.equal(readAgesOAuthConfig({...env,BROKER_ENABLE_TEST_FREIGHT_CARRIERS:'true'}).scope,scope);
+  const f=await fixture(t,scope);
+  assert.equal((await f.authorize({scope:'ages:vehicle-types:test-crud'})).status,400);
+  const g=await f.grant();const reply=await f.exchange(g.code);
+  assert.equal(reply.status,200);assert.equal((await reply.json()).scope,scope);
+});
+
+test('isolated fixtures require a distinct explicit testing grant',async t=>{
+  const scope='ages:isolated-fixtures:test-crud';
+  const env={BROKER_AGES_OAUTH_ISSUER:issuer,BROKER_AGES_OAUTH_RESOURCE:resource,
+    BROKER_AGES_OAUTH_CLIENT_ID:config.clientId,BROKER_AGES_OAUTH_REDIRECT_URI:redirectUri,
+    BROKER_AGES_OAUTH_PEER_KEY:peerKey,BROKER_AGES_OAUTH_SCOPE:scope};
+  assert.throws(()=>readAgesOAuthConfig({...env,BROKER_ENABLE_TEST_ARTICLE_FIXTURES:'true'}),/Isolated fixtures are disabled/);
+  assert.equal(readAgesOAuthConfig({...env,BROKER_ENABLE_TEST_ISOLATED_FIXTURES:'true'}).scope,scope);
+  const f=await fixture(t,scope);
+  assert.equal((await f.authorize({scope:'ages:article-fixtures:test-crud'})).status,400);
+  const g=await f.grant();const reply=await f.exchange(g.code);
+  assert.equal(reply.status,200);assert.equal((await reply.json()).scope,scope);
 });
