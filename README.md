@@ -404,3 +404,10 @@ Para habilitar las operaciones de tablas de usuarios finales, configure
 `BROKER_AGES_OAUTH_SCOPE=ages:tables:crud` y el mismo alcance en CH15.
 Requiere un consentimiento nuevo; AGES valida los permisos de cada usuario.
 El alcance `ages:tables:read` sigue siendo de solo lectura.
+
+Para utilizar el catálogo ampliado de operaciones públicas de AGES, configure
+`BROKER_AGES_OAUTH_SCOPE=ages:public:operate` y `CH15_OAUTH_SCOPE=ages:public:operate`
+en el gateway correspondiente. Es un perfil de lectura y escritura: requiere
+un nuevo consentimiento y conserva la identidad del usuario durante la renovación.
+No habilita rutas arbitrarias ni amplía los permisos de AGES. Los perfiles
+anteriores, incluido `ages:tables:crud`, no otorgan este alcance.

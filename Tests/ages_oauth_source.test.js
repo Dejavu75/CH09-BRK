@@ -337,3 +337,22 @@ test('User CRUD consent and context cannot be obtained with a read-only grant', 
  const read=await fixture(t,'ages:tables:read');
  assert.equal((await read.authorize({scope})).status,400);
 });
+
+test('public AGES operations require separate consent and stay bound across refresh', async t => {
+  const scope = 'ages:public:operate';
+  const f = await fixture(t, scope);
+  const tables = await fixture(t, 'ages:tables:crud');
+  assert.equal((await tables.authorize({scope})).status, 400);
+  assert.equal((await f.authorize({scope:'ages:tables:crud'})).status, 400);
+  const grant = await f.grant();
+  assert.match(grant.page, /operaciones comerciales/);
+  const tokens = await (await f.exchange(grant.code)).json();
+  assert.equal(tokens.scope, scope);
+  const renew = () => f.post('/oauth/token', {grant_type:'refresh_token',
+    refresh_token:tokens.refresh_token, client_id:config.clientId, resource});
+  const renewed = await (await renew()).json();
+  assert.equal(renewed.scope, scope);
+  assert.notEqual(renewed.refresh_token, tokens.refresh_token);
+  assert.equal((await (await f.context(renewed.access_token)).json()).scope, scope);
+  assert.equal((await renew()).status, 400);
+});
