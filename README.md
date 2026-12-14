@@ -357,14 +357,31 @@ y `PEER_KEY` del broker como se describe más abajo. Deje `CLIENT_ID` y
 HTTPS de `/mcp`, sin parámetros OAuth manuales. Si configura un cliente fijo,
 debe completar esas dos variables y se aplica el mismo alcance único.
 
-El descubrimiento anuncia `POST /oauth/register`. El registro acepta un solo
-callback HTTP canónico en `127.0.0.1`, con puerto explícito no predeterminado y
-ruta `/callback` o `/callback/<identificador>`. No acepta otros destinos,
+El descubrimiento anuncia `POST /oauth/register`. Cada registro admite un solo
+callback. Codex conserva el retorno HTTP canónico en `127.0.0.1`, con puerto
+explícito no predeterminado y ruta `/callback` o `/callback/<identificador>`.
+Para Claude web o Desktop, solo con emisor HTTPS en el puerto estándar 443,
+se admite exactamente `https://claude.ai/api/mcp/auth_callback` (tipo de
+aplicación `web` u omitido). No se aceptan otros destinos,
 credenciales en la URL, consultas ni fragmentos. El cliente es público: no
 recibe un secreto; sus nombres, logotipos y URLs no se usan ni se consultan.
 La autorización utiliza el callback registrado exacto, PKCE S256, `state` y el
 recurso configurado. El código y la renovación pertenecen al mismo cliente;
 omitir el recurso al renovar mantiene la audiencia original.
+
+En Claude, agregar un conector web con `https://<dominio>/mcp`, OAuth y
+registro automático (DCR), no CIMD. Usar un cliente público sin secreto
+(`token_endpoint_auth_method=none`). No pegar credenciales en el conector.
+El registro no verifica la identidad de la aplicación por su nombre.
+
+Claude y Codex pueden compartir un único origen HTTPS en el puerto 443.
+Al migrar desde otro puerto, configurar el mismo emisor sin puerto explícito
+y el recurso exacto terminado en `/mcp` en CH09 y CH15. Actualizar también
+`BROKER_URL` en CH15 y volver a conectar Codex con la nueva URL.
+El ingreso debe preservar el origen externo para descubrimiento, OAuth,
+login y MCP. Publicar la imagen no cambia el origen configurado.
+Verificar en ambos clientes el consentimiento, listado de herramientas y
+renovación.
 
 El alcance `ages:access` es el único anunciado y puede omitirse al autorizar;
 no se admite ningún otro. El usuario inicia sesión en AGES y elige

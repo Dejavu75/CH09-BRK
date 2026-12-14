@@ -198,6 +198,8 @@ export function readAgesOAuthConfig(env: Record<string, string | undefined>): Ag
     ...(scope === ISOLATED_FIXTURE_TEST_SCOPE ? {allowTestIsolatedFixtures:env.BROKER_ENABLE_TEST_ISOLATED_FIXTURES === "true"} : {})});
 }
 
+const CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback";
+
 function nativeRedirect(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const port = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback(?:\/[A-Za-z0-9_-]{1,128})?$/.exec(value)?.[1];
@@ -327,9 +329,13 @@ export function createAgesOAuthHandler(options: Options) {
         if (body === "too_large") {res.setHeader("Connection","close"); return error(413,"invalid_client_metadata");}
         if (!body) return error(400,"invalid_client_metadata");
         const redirects = body.redirect_uris;
-        if (!Array.isArray(redirects) || redirects.length !== 1 || !nativeRedirect(redirects[0])) return error(400,"invalid_redirect_uri");
+        if (!Array.isArray(redirects) || redirects.length !== 1) return error(400,"invalid_redirect_uri");
+        const redirectUri = redirects[0];
+        // Match the literal callback, never a caller-supplied brand or a URL prefix.
+        const claude = redirectUri === CLAUDE_CALLBACK && url.protocol === "https:" && !url.port;
+        if (!claude && !nativeRedirect(redirectUri)) return error(400,"invalid_redirect_uri");
         if ((body.token_endpoint_auth_method !== undefined && body.token_endpoint_auth_method !== "none") ||
-            (body.application_type !== undefined && body.application_type !== "native") ||
+            (body.application_type !== undefined && body.application_type !== (claude ? "web" : "native")) ||
             (body.grant_types !== undefined && !exactArray(body.grant_types,GRANT_TYPES)) ||
             (body.response_types !== undefined && !exactArray(body.response_types,["code"])) ||
             (body.scope !== undefined && body.scope !== scope)) return error(400,"invalid_client_metadata");
@@ -337,7 +343,7 @@ export function createAgesOAuthHandler(options: Options) {
           return error(503,"temporarily_unavailable");
         }
         // Registration accepts no secret and does not trust, store, or fetch caller-supplied client branding or URLs.
-        const id = "ages-native-" + opaque(), redirectUri = redirects[0];
+        const id = (claude ? "ages-web-" : "ages-native-") + opaque();
         if (id === staticClient?.id || clients.has(id)) return error(503,"temporarily_unavailable");
         clients.set(id,{binding:{id,redirectUri},expires:now()+REGISTER_MS});
         return json(201,{client_id:id,redirect_uris:[redirectUri],token_endpoint_auth_method:"none",

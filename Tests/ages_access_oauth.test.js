@@ -19,6 +19,7 @@ const agesToken = 'au1.' + 'b'.repeat(64) + '.' + 'c'.repeat(64);
 
 async function fixture(t, config = {issuer,resource,peerKey,scope:'ages:access'}) {
   let clock = 1, accessCalls = 0;
+  const {issuer,resource} = config;
   const server = createServer(createAgesOAuthHandler({config, now:()=>clock, expectedOrigin:()=>issuer,
     sessionId:req=>req.headers.cookie==='ages-test-session' ? 'session' : undefined,
     access:async session=>{assert.equal(session,'session'); accessCalls++; return agesToken;}}));
@@ -64,6 +65,62 @@ test('ages:access opts in to URL-only discovery without static client configurat
   assert.deepEqual(metadata.scopes_supported,['ages:access']);
   assert.deepEqual(metadata.code_challenge_methods_supported,['S256']);
   assert.deepEqual(metadata.token_endpoint_auth_methods_supported,['none']);
+});
+
+const claudeCallback = 'https://claude.ai/api/mcp/auth_callback';
+
+test('Claude web uses exact DCR callback, consent, PKCE and rotating refresh', async t => {
+  const f = await fixture(t);
+  const web = {redirect_uris:[claudeCallback],application_type:'web'};
+  const registration = await f.register(web);
+  assert.equal(registration.status,201);
+  const client = await registration.json();
+  assert.deepEqual(client.redirect_uris,[claudeCallback]);
+  assert.equal(client.token_endpoint_auth_method,'none');
+  assert.ok(!('client_secret' in client));
+  assert.equal((await f.register({redirect_uris:[claudeCallback]})).status,201);
+  assert.equal((await f.authorize(client,{redirect_uri:callback})).status,400);
+  assert.equal((await f.authorize(client,{code_challenge_method:'plain'})).status,400);
+  const {result,consent} = await f.approve(client);
+  assert.equal(result.status,303);
+  assert.ok(consent.headers.get('content-security-policy').includes("form-action 'self' https://claude.ai;"));
+  const target = new URL(result.headers.get('location'));
+  assert.equal(target.origin+target.pathname,claudeCallback);
+  assert.equal(target.searchParams.get('state'),'client-state');
+  const code = target.searchParams.get('code');
+  assert.equal((await f.exchange(client,code,{redirect_uri:callback})).status,400);
+  const issued = await (await f.exchange(client,code)).json();
+  assert.equal(issued.scope,'ages:access');
+  const next = await (await f.refresh(client,issued.refresh_token)).json();
+  assert.notEqual(next.refresh_token,issued.refresh_token);
+  assert.equal((await f.context(next.access_token)).status,200);
+  assert.equal((await f.context(issued.access_token)).status,401);
+});
+
+test('Claude registration is not a generic web redirect or confidential client', async t => {
+  const f = await fixture(t);
+  for (const uri of [claudeCallback+'/',claudeCallback+'?x',claudeCallback+'#x',
+    claudeCallback.replace('claude.ai','claude.ai.example'),claudeCallback.replace('https:','http:'),
+    claudeCallback.replace('claude.ai','user@claude.ai'),claudeCallback.replace('claude.ai','claude.ai:443')]) {
+    assert.equal((await f.register({redirect_uris:[uri]})).status,400);
+  }
+  for (const data of [{redirect_uris:[claudeCallback,callback]},{token_endpoint_auth_method:'client_secret_post'},
+    {application_type:'native'},{scope:'other'}]) {
+    assert.equal((await f.register({redirect_uris:[claudeCallback],...data})).status,400);
+  }
+});
+
+test('Codex on 40433 retains native registration, authorization and refresh', async t => {
+  const origin = issuer+':40433';
+  const f = await fixture(t,{issuer:origin,resource:origin+'/mcp',peerKey,scope:'ages:access'});
+  assert.equal((await f.register({redirect_uris:[claudeCallback]})).status,400);
+  const client = await (await f.register({application_type:'native'})).json();
+  const {result} = await f.approve(client);
+  const target = new URL(result.headers.get('location'));
+  assert.equal(target.searchParams.get('iss'),origin);
+  assert.equal(target.origin+target.pathname,callback);
+  const issued = await (await f.exchange(client,target.searchParams.get('code'))).json();
+  assert.equal((await f.refresh(client,issued.refresh_token)).status,200);
 });
 
 test('registration creates only public client IDs for exact native loopback redirects', async t => {
