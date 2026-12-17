@@ -45,8 +45,7 @@ const AGES_SSH_KEY_PATH = (_d = process.env.AGES_SSH_KEY_PATH) !== null && _d !=
 const AGES_SSH_RESTART_COMMAND = (_e = process.env.AGES_SSH_RESTART_COMMAND) !== null && _e !== void 0 ? _e : "powershell -NoProfile -ExecutionPolicy Bypass -Command \"iisreset /restart\"";
 const AGES_IIS_RESTART_COOLDOWN_MS = getEnvDurationSeconds("AGES_IIS_RESTART_COOLDOWN_SECONDS", 300) * 1000;
 const AGES_SSH_COMMAND_TIMEOUT_MS = getEnvDurationSeconds("AGES_SSH_COMMAND_TIMEOUT_SECONDS", 30) * 1000;
-const DUAL_RECOVERY_MAX_ATTEMPTS = 2;
-const DUAL_RECOVERY_COOLDOWN_MS = 5 * 60 * 1000;
+const RECOVERY_DELAYS_MINUTES = [5, 30, 60];
 const execFileAsync = (0, util_1.promisify)(child_process_1.execFile);
 const initialEndpoints = createInitialEndpoints();
 class AgesConnectionPool {
@@ -57,8 +56,7 @@ class AgesConnectionPool {
         this.backendStates = new Map();
         this.failedSlotRecycles = new Map();
         this.scheduledBackendRecycles = new Set();
-        this.dualRecoveryAttempts = 0;
-        this.dualRecoveryCooldownUntil = 0;
+        this.recovery = new Map();
         this.nextSlotId = 1;
         this.nextSlotIndex = 0;
         this.pingSweepRunning = false;
@@ -563,8 +561,27 @@ class AgesConnectionPool {
             }
             this.pingSweepRunning = true;
             try {
+                const pending = new Map(this.recovery);
+                const healthy = new Set();
                 for (const slot of [...this.slots]) {
-                    yield this.pingSlot(slot);
+                    if (yield this.pingSlot(slot))
+                        healthy.add(slot);
+                }
+                for (const [target, state] of pending) {
+                    // No contar un barrido que coincidió con un nuevo rescate.
+                    if (this.recovery.get(target) !== state)
+                        continue;
+                    const slots = this.slots.filter(slot => target === "IIS" || slot.backendId === target);
+                    const ok = slots.length > 0 && slots.every(slot => {
+                        var _a;
+                        return healthy.has(slot) && slot.status === "ready" &&
+                            ((_a = this.backendStates.get(slot.backendId)) === null || _a === void 0 ? void 0 : _a.state) === "active";
+                    });
+                    state.healthySweeps = ok ? state.healthySweeps + 1 : 0;
+                    if (state.healthySweeps >= 2) {
+                        this.recovery.delete(target);
+                        (0, logger_1.log)(`dual recovery reset | target=${target} | healthySweeps=2`);
+                    }
                 }
             }
             finally {
@@ -576,7 +593,7 @@ class AgesConnectionPool {
         return __awaiter(this, void 0, void 0, function* () {
             slot.maintenanceInFlight++;
             try {
-                yield this.pingSlotTracked(slot);
+                return yield this.pingSlotTracked(slot);
             }
             finally {
                 slot.maintenanceInFlight--;
@@ -586,7 +603,7 @@ class AgesConnectionPool {
     pingSlotTracked(slot) {
         return __awaiter(this, void 0, void 0, function* () {
             if (slot.inUse || !this.isBackendAvailableForMaintenance(slot)) {
-                return;
+                return false;
             }
             if (slot.status !== "ready") {
                 if (slot.status === "warming") {
@@ -595,7 +612,7 @@ class AgesConnectionPool {
                         this.formatSlot(slot),
                         `st=${slot.status}`
                     ].join(" | "));
-                    return;
+                    return false;
                 }
                 slot.lastError = `slot status is ${slot.status}`;
                 (0, logger_1.warn)([
@@ -604,7 +621,7 @@ class AgesConnectionPool {
                     `st=${slot.status}`
                 ].join(" | "));
                 yield this.recycleSlot(slot, this.resolveSlotEndpoint(slot, this.buildFunctionEndpoint(slot.kind, "ping")));
-                return;
+                return false;
             }
             const pingUrl = this.resolveSlotEndpoint(slot, this.buildFunctionEndpoint(slot.kind, "ping"));
             try {
@@ -615,7 +632,7 @@ class AgesConnectionPool {
                 this.captureSessionState(slot, response);
                 slot.lastStatusCode = response.status;
                 if (response.status === 200) {
-                    return;
+                    return true;
                 }
                 slot.lastError = `ping returned status ${response.status}`;
                 yield this.recycleSlot(slot, pingUrl);
@@ -624,6 +641,7 @@ class AgesConnectionPool {
                 slot.lastError = error instanceof Error ? error.message : String(error);
                 yield this.recycleSlot(slot, pingUrl);
             }
+            return false;
         });
     }
     recycleSlot(slot, pingUrl) {
@@ -659,6 +677,13 @@ class AgesConnectionPool {
         var _a, _b;
         if (this.backendConfiguration.mode !== "dual")
             return;
+        if (slot.status !== "ready" && slot.backendId !== "legacy") {
+            for (const target of [slot.backendId, "IIS"]) {
+                const state = this.recovery.get(target);
+                if (state)
+                    state.healthySweeps = 0;
+            }
+        }
         if (slot.status === "error" && (slot.lastStatusCode === 500 || slot.lastStatusCode === 503)) {
             const failed = (_a = this.failedSlotRecycles.get(slot.backendId)) !== null && _a !== void 0 ? _a : new Set();
             failed.add(slot.id);
@@ -715,6 +740,35 @@ class AgesConnectionPool {
             peerSlots.every((slot) => slot.status === "ready") &&
             [...requiredKinds].every((kind) => peerSlots.some((slot) => slot.kind === kind && slot.status === "ready"));
     }
+    attemptRecovery(target, action) {
+        return __awaiter(this, void 0, void 0, function* () {
+            var _a;
+            const previous = this.recovery.get(target);
+            if (previous && this.recoveryNow() < previous.nextAt) {
+                previous.healthySweeps = 0;
+                (0, logger_1.warn)(`dual recovery skip | target=${target} | attempts=${previous.attempts} | cooldownUntil=${previous.nextAt}`);
+                return false;
+            }
+            const attempts = ((_a = previous === null || previous === void 0 ? void 0 : previous.attempts) !== null && _a !== void 0 ? _a : 0) + 1;
+            const state = { attempts, nextAt: Infinity, healthySweeps: 0 };
+            this.recovery.set(target, state);
+            (0, logger_1.log)(`dual recovery start | target=${target} | attempt=${attempts}`);
+            let completed = false;
+            try {
+                yield action();
+                completed = true;
+                return true;
+            }
+            finally {
+                const minutes = RECOVERY_DELAYS_MINUTES[Math.min(attempts, RECOVERY_DELAYS_MINUTES.length) - 1];
+                state.nextAt = this.recoveryNow() + minutes * 60000;
+                (0, logger_1.log)(`dual recovery finish | target=${target} | attempt=${attempts} | cooldownUntil=${state.nextAt}`);
+                if (!completed && attempts >= RECOVERY_DELAYS_MINUTES.length) {
+                    void (0, logger_1.sendDebugMail)("CH09-BRK: falla persistente de AGES", `Destino: ${target}. Falló el intento ${attempts}. Próximo reintento en al menos ${minutes} minutos.`);
+                }
+            }
+        });
+    }
     recoverBackendAutomatically(id) {
         return __awaiter(this, void 0, void 0, function* () {
             if (this.warmupPromise || this.lifecycle || this.isDualHostRestartRunning())
@@ -726,42 +780,27 @@ class AgesConnectionPool {
                 return ((_b = (_a = this.failedSlotRecycles.get(backend.id)) === null || _a === void 0 ? void 0 : _a.size) !== null && _b !== void 0 ? _b : 0) >= 2 &&
                     this.slots.some((slot) => slot.backendId === backend.id && slot.status === "error");
             });
-            if (!globalFailure && !dualFailure && this.dualRecoveryAttempts === 0)
-                return this.drainAndRecycleBackend(id);
-            // Tras un rescate, también los reintentos parciales comparten el mismo presupuesto.
-            if (this.dualRecoveryAttempts >= DUAL_RECOVERY_MAX_ATTEMPTS ||
-                this.recoveryNow() < this.dualRecoveryCooldownUntil) {
-                (0, logger_1.warn)(`dual recovery skip | attempts=${this.dualRecoveryAttempts} | cooldownUntil=${this.dualRecoveryCooldownUntil}`);
-                return this.getSummary();
-            }
             if (globalFailure) {
                 if (this.slots.some((slot) => slot.inUse || slot.maintenanceInFlight > 0))
                     return this.getSummary();
-                // Reserve the shared recovery budget before invoking the host-wide operation.
-                this.dualRecoveryAttempts++;
-                try {
-                    yield this.restartAgesHost("dual_backends_unavailable");
-                }
-                finally {
-                    this.dualRecoveryCooldownUntil = this.recoveryNow() + DUAL_RECOVERY_COOLDOWN_MS;
-                }
+                yield this.attemptRecovery("IIS", () => __awaiter(this, void 0, void 0, function* () {
+                    if (!(yield this.restartAgesHost("dual_backends_unavailable")))
+                        throw new Error("IIS restart unavailable");
+                }));
                 return this.getSummary();
             }
-            const targets = dualFailure ? ["A", "B"] : [id];
-            if (!dualFailure && !this.hasReadyPeer(id))
+            if (id === "legacy" || (!dualFailure && !this.hasReadyPeer(id)))
                 return this.getSummary();
-            this.dualRecoveryAttempts++;
-            (0, logger_1.log)(`dual recovery start | attempt=${this.dualRecoveryAttempts} | backends=${targets.join(",")}`);
+            const targets = dualFailure ? ["A", "B"] : [id];
             const promise = (() => __awaiter(this, void 0, void 0, function* () {
                 for (const target of targets) {
-                    yield this.runDirectedRecycle(target, this.backendStates.get(target));
+                    // Si A está en pausa o falla, no avanzar sobre B sin confirmar A.
+                    const ready = yield this.attemptRecovery(target, () => __awaiter(this, void 0, void 0, function* () { yield this.runDirectedRecycle(target, this.backendStates.get(target)); }));
+                    if (!ready)
+                        break;
                 }
                 return this.getSummary();
-            }))().finally(() => {
-                this.dualRecoveryCooldownUntil = this.recoveryNow() + DUAL_RECOVERY_COOLDOWN_MS;
-                this.lifecycle = undefined;
-                (0, logger_1.log)(`dual recovery finish | attempt=${this.dualRecoveryAttempts} | cooldownUntil=${this.dualRecoveryCooldownUntil}`);
-            });
+            }))().finally(() => { this.lifecycle = undefined; });
             this.lifecycle = { id: targets[0], promise };
             return promise;
         });

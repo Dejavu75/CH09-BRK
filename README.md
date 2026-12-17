@@ -218,18 +218,29 @@ primero A, espera su warmup completo y recién entonces drena y recupera B.
 Si A falla o vence su drenaje, no toca B.
 Si todos los slots de A y B agotan la inicialización con HTTP 500 o 503 y ambas
 URL apuntan al destino SSH de IIS, se permite un `iisreset` global, sin
-operaciones ni mantenimiento activos. Este reinicio también consume el
-presupuesto de rescate, respeta el cooldown de IIS y vuelve a iniciar el warmup
-si tiene éxito. La opción manual de `iisreset` sigue deshabilitada en modo dual.
+operaciones ni mantenimiento activos. El reinicio respeta además la pausa de IIS
+y vuelve a iniciar el warmup si tiene éxito. El reinicio manual de IIS sigue
+deshabilitado en modo dual.
 
-El rescate permite como máximo dos ciclos automáticos por proceso, con cinco
-minutos de pausa desde la finalización de cada intento, incluso si falla. Una vez
-iniciado el primer rescate, los reintentos automáticos de un solo backend comparten
-ese presupuesto y esa pausa; los éxitos y warmups manuales no los restablecen.
-El mantenimiento continúa comprobando las conexiones sin forzar nuevos AppPools
-durante la pausa o tras agotar el límite. Se registran inicio, finalización y
-bloqueos en el log. Los límites están en memoria: reiniciar el broker los restablece;
-no protegen contra un supervisor externo que reinicie el proceso repetidamente.
+### Recuperación escalonada
+
+A, B e IIS mantienen contadores independientes en memoria. El primer intento
+es inmediato. Si persiste la falla, el segundo se habilita a los **5 minutos**,
+el tercero **30 minutos después del segundo** y los siguientes cada **60 minutos**.
+Los plazos se cuentan desde el fin de cada intento, exitoso o fallido. Son mínimos:
+el siguiente control o error habilitante dispara la acción, sin temporizadores
+adicionales. Si A está en pausa durante un rescate dual, B espera la recuperación
+de A. La pausa de A no bloquea un incidente aislado de B cuando A está sano.
+
+Desde el tercer intento fallido se solicita un aviso por el canal de correo
+de diagnóstico, una vez por intento, no por slot. Para IIS se conserva también
+el aviso de inicio de reinicio. Los logs identifican el destino, el intento y
+la próxima habilitación. El mantenimiento de slots continúa durante las pausas.
+
+Dos barridos consecutivos con ping HTTP 200 en todos los slots del destino
+y estado activo reinician su contador. Para IIS deben estar sanos ambos backends.
+Un slot ocupado, omitido o reinicializado no cuenta como ping sano; un warmup
+manual no reemplaza los dos controles. Reiniciar el broker borra los contadores.
 Los reciclados manuales conservan su requisito de peer sano y no eluden el drenaje.
 El rescate no repite operaciones de negocio ni modifica sus respuestas HTTP.
 
