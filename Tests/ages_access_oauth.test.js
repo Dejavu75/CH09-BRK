@@ -17,10 +17,11 @@ const verifier = 'b'.repeat(43);
 const challenge = createHash('sha256').update(verifier).digest('base64url');
 const agesToken = 'au1.' + 'b'.repeat(64) + '.' + 'c'.repeat(64);
 
-async function fixture(t, config = {issuer,resource,peerKey,scope:'ages:access'}) {
+async function fixture(t, config = {issuer,resource,peerKey,scope:'ages:access'}, persistent) {
   let clock = 1, accessCalls = 0;
   const {issuer,resource} = config;
-  const server = createServer(createAgesOAuthHandler({config, now:()=>clock, expectedOrigin:()=>issuer,
+  const opts = {config, now:()=>persistent ? persistent.clock : clock, expectedOrigin:()=>issuer};
+  const server = createServer(persistent ? persistent.start(opts) : createAgesOAuthHandler({...opts,
     sessionId:req=>req.headers.cookie==='ages-test-session' ? 'session' : undefined,
     access:async session=>{assert.equal(session,'session'); accessCalls++; return agesToken;}}));
   server.listen(0,'127.0.0.1'); await once(server,'listening');
@@ -297,4 +298,91 @@ test('expired access renews and refresh replay invalidates successor access', as
     {ages_user_token: agesToken, scope: 'ages:access'});
   assert.equal((await f.refresh(client, issued.refresh_token)).status, 400);
   assert.equal((await f.context(next.access_token)).status, 401);
+});
+
+test('SQLite restores the same CH15 grant, AGES rotation and replay protection across restarts', async t => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const {createAgesWebHandler} = require('../src/auth/ages_web.ts');
+  const {openOAuthState} = require('../src/auth/oauth_state.ts');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'broker-oauth-'));
+  const file = path.join(dir,'sessions.sqlite');
+  let state, cookie, generation = 0;
+  t.after(()=>{state?.close(); fs.rmSync(dir,{recursive:true,force:true});});
+  const token = () => 'a'.repeat(64)+'.'+String(generation).repeat(64);
+  const persistent = {clock:1000, start(opts) {
+    state?.close();
+    state = openOAuthState(file,opts.config,opts.now);
+    const web = createAgesWebHandler({...opts,state,invoke:async (op,headers)=>{
+      if (op==='refresh') assert.equal(headers.AGES_REFRESH_TOKEN,'ar1.'+token());
+      else assert.equal(generation,0);
+      generation++;
+      return {status:200,body:JSON.stringify({login:'Autorizado',expires_in:900,
+        AGES_USER_TOKEN:'au1.'+token(),AGES_REFRESH_TOKEN:'ar1.'+token()})};
+    }});
+    const oauth = createAgesOAuthHandler({...opts,state,sessionId:web.oauthSessionId,access:web.oauthAccess});
+    return (req,res)=>{
+      if (req.headers.cookie==='ages-test-session') req.headers.cookie=cookie;
+      return req.url==='/login'||req.url==='/logout' ? web(req,res) : oauth(req,res);
+    };
+  }};
+  const restart = () => fixture(t,undefined,persistent);
+  let f = await restart();
+  const login = await f.req('/login',{method:'POST',headers:{origin:issuer},
+    body:new URLSearchParams({usuario:'example',contrasena:'synthetic'})});
+  assert.equal(login.status,303);
+  cookie = login.headers.get('set-cookie').split(';')[0];
+  const client = await (await f.register()).json();
+  async function issue() {
+    const {result} = await f.approve(client);
+    const code = new URL(result.headers.get('location')).searchParams.get('code');
+    return (await f.exchange(client,code)).json();
+  }
+  const first = await issue();
+  f = await restart();
+  assert.equal((await f.context(first.access_token)).status,200);
+  assert.equal(generation,1);
+  for (const name of fs.readdirSync(dir)) {
+    const data = fs.readFileSync(path.join(dir,name));
+    for (const secret of [token(),first.refresh_token,first.access_token,cookie.split('=')[1]])
+      assert.equal(data.includes(secret),false);
+  }
+  persistent.clock += 901000;
+  assert.equal((await f.context(first.access_token)).status,401);
+  const next = await (await f.refresh(client,first.refresh_token)).json();
+  assert.equal(generation,2);
+  f = await restart();
+  assert.equal((await f.context(next.access_token)).status,200);
+  const sibling = await issue();
+  assert.equal((await f.refresh(client,first.refresh_token)).status,400);
+  f = await restart();
+  assert.equal((await f.context(next.access_token)).status,401);
+  assert.equal((await f.refresh(client,next.refresh_token)).status,400);
+  persistent.clock += 901000;
+  const last = await (await f.refresh(client,sibling.refresh_token)).json();
+  assert.equal(generation,3);
+  f = await restart();
+  assert.equal((await f.context(last.access_token)).status,200);
+  assert.equal((await f.req('/logout',{method:'POST',headers:{origin:issuer,cookie}})).status,204);
+  f = await restart();
+  assert.equal((await f.context(last.access_token)).status,401);
+  assert.equal((await f.refresh(client,last.refresh_token)).status,400);
+});
+
+test('SQLite refuses to reopen without its key and leaves the database intact', t => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const {openOAuthState} = require('../src/auth/oauth_state.ts');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'oauth-key-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file = path.join(dir,'sessions.sqlite');
+  const db = path.join(dir,'ages-oauth.sqlite');
+  const key = path.join(dir,'ages-oauth.key');
+  const config = {issuer,resource,peerKey,scope:'ages:access'};
+  openOAuthState(file,config).close();
+  const before = fs.readFileSync(db);
+  fs.renameSync(key,key+'.old');
+  assert.throws(()=>openOAuthState(file,config),{code:'ENOENT'});
+  assert.deepEqual(fs.readFileSync(db),before);
+  assert.equal(fs.existsSync(key),false);
 });

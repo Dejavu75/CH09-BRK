@@ -1,13 +1,15 @@
+import type {OAuthState} from "./oauth_state";
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 export type AgesWebOperation = "login" | "refresh";
 type Reply = {status: number; body: string};
-type Session = {
+export type Session = {
   origin: string; access: string; refresh: string; expires: number; deadline: number;
   rotating?: Promise<number>;
 };
 type Options = {
+  state?: OAuthState;
   expectedOrigin: (req: IncomingMessage) => string | undefined;
   invoke: (operation: AgesWebOperation, headers: Record<string, string>) => Promise<Reply>;
   clientKey?: (req: IncomingMessage) => string;
@@ -235,7 +237,7 @@ function readPair(reply: Reply, now: number, deadline: number): Session | undefi
 
 export function createAgesWebHandler(options: Options) {
   const now = options.now ?? Date.now;
-  const sessions = new Map<string,Session>();
+  const sessions = options.state?.sessions ?? new Map<string,Session>();
   const attempts = new Map<string,{count:number; until:number}>();
   const connected = page('<p id="session-status">Sesión de AGES iniciada.</p>' +
     '<a id="reconnect" hidden href="/ages-web/">Volver a conectar</a>' +
@@ -264,12 +266,17 @@ export function createAgesWebHandler(options: Options) {
     if (!current.rotating) {
       current.rotating = (async () => {
         try {
+          // Do not retry a possibly consumed AGES token after an interrupted rotation.
+          options.state?.rotating.add(id);
+          options.state?.save();
           const reply = await options.invoke("refresh", {AGES_REFRESH_TOKEN:current.refresh});
           const next = readPair(reply, now(), current.deadline);
           if (next && next.refresh !== current.refresh && next.access !== current.access
               && next.refresh.slice(4,68) === current.refresh.slice(4,68)
               && sessions.get(id) === current) {
             Object.assign(current,{access:next.access,refresh:next.refresh,expires:next.expires});
+            options.state?.rotating.delete(id);
+            options.state?.save();
             return 200;
           }
           if (sessions.get(id) === current) sessions.delete(id);
@@ -277,7 +284,7 @@ export function createAgesWebHandler(options: Options) {
         } catch {
           if (sessions.get(id) === current) sessions.delete(id);
           return 503;
-        } finally { current.rotating = undefined; }
+        } finally { options.state?.rotating.delete(id); current.rotating = undefined; }
       })();
     }
     return current.rotating;
@@ -345,7 +352,7 @@ export function createAgesWebHandler(options: Options) {
         const pair = readPair(reply, now(), time + FAMILY_MS);
         if (!pair) return fail(reply.status >= 500 ? 503 : 401);
         if (sessions.size >= 1024 && !session) return fail(503);
-        if (session) sessions.delete(id);
+        if (session) {sessions.delete(id); options.state?.save();}
         const next = randomBytes(32).toString("hex");
         pair.origin = origin;
         sessions.set(next,pair);
@@ -358,7 +365,7 @@ export function createAgesWebHandler(options: Options) {
         return session ? state(res,session) : fail(401);
       }
       if (path === "/logout" && req.method === "POST") {
-        if (session) sessions.delete(id);
+        if (session) {sessions.delete(id); options.state?.save();}
         setCookie(res,"",0);
         res.writeHead(204).end();
         return;

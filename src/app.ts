@@ -9,6 +9,7 @@ import { DoormanController, getFullCors, getServingConfig, registerService } fro
 import { BrokerAuthService } from "./auth/auth_service";
 import { verifyMs07BeatCentrally } from "./auth/central_beat";
 import { createAuthHttp } from "./auth/http";
+import { openOAuthState } from "./auth/oauth_state";
 import { createAgesWebHandler } from "./auth/ages_web";
 import { createAgesOAuthHandler, readAgesOAuthConfig } from "./auth/ages_oauth";
 import { loadServiceKey } from "./auth/service_key";
@@ -70,14 +71,16 @@ if (process.env.BROKER_AGES_WEB_LOGIN_ENABLED === "true") {
       } catch { /* Malformed authorities are not trusted. */ }
     };
   let oauth: ReturnType<typeof createAgesOAuthHandler> | undefined;
+  const state = agesOAuthConfig ? openOAuthState(authDatabaseFile, agesOAuthConfig) : undefined;
   const agesWeb = createAgesWebHandler({
+    state,
     expectedOrigin,
     oauthReturn: id => oauth?.isPending(id) ?? false,
     clientKey: (request) => (request as express.Request).ip ?? request.socket.remoteAddress ?? "unknown",
     invoke: (operation, headers) => agesConnectionPool.callAgesWebCredential(operation, headers)
   });
   if (agesOAuthConfig) {
-    oauth = createAgesOAuthHandler({config:agesOAuthConfig,expectedOrigin,
+    oauth = createAgesOAuthHandler({state,config:agesOAuthConfig,expectedOrigin,
       sessionId:agesWeb.oauthSessionId,access:agesWeb.oauthAccess});
     const ingress = createMcpIngress(process.env, agesOAuthConfig, expectedOrigin, oauth.acceptsBearer);
     if (ingress) app.use(ingress);

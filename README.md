@@ -331,7 +331,7 @@ Pruebas locales: `node --test Tests/token_forwarding.test.js Tests/proxy_request
 No cambia las cuentas del broker ni habilita OAuth o Codex.
 
 El navegador recibe una cookie de sesión opaca. El broker conserva los tokens
-AGES solo en memoria de su proceso y no conserva la contraseña. Mientras la
+AGES en memoria salvo las sesiones vinculadas a OAuth, y no conserva la contraseña. Mientras la
 página permanezca abierta, intenta renovar cerca del vencimiento. No expone
 tokens en HTML, JSON ni en diagnósticos del proxy. Si el resultado de renovar
 es ambiguo, no repite el refresh: pide conectar de nuevo. Cerrar sesión borra
@@ -351,7 +351,7 @@ El flujo requiere que la instancia de AGES incorpore y habilite
 de AGES cuando corresponde; el navegador no recibe esa clave. El proxy genérico
 rechaza el acceso a esas dos operaciones de credenciales. Usar una sola
 instancia del proceso del broker para este piloto; un reinicio borra las sesiones
-web. No habilitar en instalaciones cuyos backends no tengan ambos endpoints.
+web sin concesión OAuth vigente. No habilitar en instalaciones cuyos backends no tengan ambos endpoints.
 
 Prueba local con AGES simulado, desde fuente, sin generar un build:
 
@@ -436,8 +436,33 @@ consume el refresh OAuth antes de cualquier espera y reutiliza la rotación AGES
 single-flight del navegador. Un fallo ambiguo exige reconectar, sin reintento.
 Reutilizar un refresh OAuth ya consumido revoca su familia OAuth; dos intentos
 duplicados pueden exigir reconexión, pero nunca repiten el refresh AGES.
-Cerrar sesión o reiniciar el broker invalida el acceso; el almacenamiento es solo
-en memoria, con códigos y tokens OAuth indexados por hash y límites de capacidad.
+Cerrar sesión invalida el acceso. Los códigos y las solicitudes de autorización
+en curso quedan en memoria. Los tokens OAuth se indexan por hash.
+
+### Persistencia de OAuth y renovación de AGES
+
+Con OAuth habilitado, CH09 crea `ages-oauth.sqlite` y `ages-oauth.key` junto a
+`BROKER_AUTH_DB_PATH` (en el montaje privado `/app/state` de Compose).
+Conservá el directorio completo en cada actualización, con un único proceso
+escritor, permisos 0700 para el directorio y 0600 para los archivos. No copies
+la clave a CH15 ni a la imagen. El estado se cifra con AES-256-GCM; quien lea
+ambos archivos puede descifrarlo. Si falta la clave de una base existente o
+falla la autenticación de los datos, el broker no arranca. No restaures copias
+viejas: podrían reactivar credenciales ya consumidas o revocadas.
+
+Se recuperan los clientes autorizados, las concesiones vigentes, el historial
+de renovación de cada familia y las sesiones AGES vinculadas. El reinicio
+no extiende los vencimientos. Arrancar con OAuth habilitado y otra configuración (incluida la clave
+compartida) descarta el estado anterior. Deshabilitar OAuth temporalmente no
+revoca las sesiones guardadas. Si el proceso se interrumpe durante
+una renovación, se exige reconectar la familia afectada antes que reutilizar
+un token posiblemente consumido. La primera actualización desde una versión
+sin persistencia requiere volver a conectar una vez.
+
+Para comprobarlo, usá el mismo cliente antes y después de recrear CH09 con
+el mismo montaje. Verificá el acceso inmediato y la renovación después de
+cinco minutos sin volver a iniciar sesión. Para comprobar también la renovación
+de AGES, repetí la consulta una vez vencido su token original (hasta 15 minutos).
 
 `POST /ages-web/oauth/context` es exclusivamente para CH15: requiere
 `X-CH15-AMG-Key` y `Authorization: Bearer <access_token>`, sin cookies. Devuelve
@@ -489,7 +514,7 @@ AGES por CH09. No configure la URL de retorno de AGES contra el propio MCP.
 Use el mismo emisor HTTPS (sin barra final), alcance y clave privada de integración
 en ambos servicios. Tanto `BROKER_AGES_OAUTH_RESOURCE` como `CH15_OAUTH_RESOURCE`
 deben ser el emisor seguido de `/mcp`. Configure esa URL en el cliente y vuelva
-a autorizarlo. Las concesiones OAuth en memoria no sobreviven al reinicio.
+a autorizarlo. Los reinicios posteriores conservan la autorización vigente.
 
 CH09 admite POST JSON en `/mcp` (16 KiB de entrada, 3 MiB de respuesta, sin SSE)
 y GET en `/.well-known/oauth-protected-resource` con o sin sufijo `/mcp`.

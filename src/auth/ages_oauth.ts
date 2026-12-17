@@ -1,8 +1,10 @@
+import type {OAuthState} from "./oauth_state";
 import {createHash, randomBytes, timingSafeEqual} from "node:crypto";
 import type {IncomingMessage, ServerResponse} from "node:http";
 
 export type AgesOAuthConfig = {issuer: string; resource: string; clientId?: string; redirectUri?: string; peerKey: string; scope?: string; allowTestVehicleWrites?: boolean; allowTestCustomerCategoryWrites?: boolean; allowTestArticleFixtures?: boolean; allowTestCustomerReferences?: boolean; allowTestCostCenterFixtures?: boolean; allowTestFreightCarriers?: boolean; allowTestIsolatedFixtures?: boolean};
 type Options = {
+  state?: OAuthState;
   config: AgesOAuthConfig;
   expectedOrigin: (req: IncomingMessage) => string | undefined;
   sessionId: (req: IncomingMessage, origin: string) => string | undefined;
@@ -10,10 +12,10 @@ type Options = {
   now?: () => number;
 };
 type ClientBinding = Readonly<{id: string; redirectUri: string}>;
-type RegisteredClient = {binding: ClientBinding; expires: number; authorized?: boolean};
+export type RegisteredClient = {binding: ClientBinding; expires: number; authorized?: boolean};
 type Pending = {client: ClientBinding; challenge: string; state: string; expires: number; session?: string; csrf?: string};
 type Code = {client: ClientBinding; session: string; challenge: string; expires: number};
-type Grant = {client: ClientBinding; session: string; expires: number; accessHash: string; refreshHash: string; accessExpires: number; revoked?: boolean};
+export type Grant = {client: ClientBinding; session: string; expires: number; accessHash: string; refreshHash: string; accessExpires: number; revoked?: boolean};
 type RateWindow = {count: number; expires: number};
 const AGES_ACCESS_SCOPE = "ages:access";
 const ORDERS_SCOPE = "ages:orders:read";
@@ -250,10 +252,10 @@ export function createAgesOAuthHandler(options: Options) {
   const staticClient = config.clientId && config.redirectUri ? {id:config.clientId,redirectUri:config.redirectUri} : undefined;
   const now = options.now ?? Date.now;
   const pending = new Map<string, Pending>(), codes = new Map<string, Code>();
-  const access = new Map<string, Grant>(), refresh = new Map<string, Grant>();
-  const consumedRefresh = new Map<string, Grant>();
+  const access = options.state?.access ?? new Map<string, Grant>(), refresh = options.state?.refresh ?? new Map<string, Grant>();
+  const consumedRefresh = options.state?.consumedRefresh ?? new Map<string, Grant>();
   const attempts = new Map<string, RateWindow>();
-  const registrationAttempts = new Map<string, RateWindow>(), clients = new Map<string, RegisteredClient>();
+  const registrationAttempts = new Map<string, RateWindow>(), clients = options.state?.clients ?? new Map<string, RegisteredClient>();
   let registrationWindow: RateWindow = {count:0,expires:0};
   function revoke(grant: Grant) {access.delete(grant.accessHash); refresh.delete(grant.refreshHash);}
   function prune() {
@@ -275,6 +277,7 @@ export function createAgesOAuthHandler(options: Options) {
     grant.accessHash = digest(token); grant.refreshHash = digest(renewal);
     grant.accessExpires = Math.min(now() + ACCESS_MS, grant.expires);
     access.set(grant.accessHash, grant); refresh.set(grant.refreshHash, grant);
+    options.state?.save();
     return {access_token:token,refresh_token:renewal,token_type:"Bearer",scope:scope,
       expires_in:Math.floor((grant.accessExpires - now()) / 1000)};
   }
@@ -311,7 +314,7 @@ export function createAgesOAuthHandler(options: Options) {
         const token = await options.access(grant.session, config.issuer);
         // Recheck after awaiting custody: logout/refresh may invalidate this OAuth access token.
         if (!token || !/^au1\.[a-f0-9]{64}\.[a-f0-9]{64}$/.test(token) || access.get(digest(bearer.slice(7))) !== grant ||
-            grant.revoked || grant.accessExpires <= now() || grant.expires <= now()) {if (!token) revoke(grant); return error(401,"invalid_token");}
+            grant.revoked || grant.accessExpires <= now() || grant.expires <= now()) {if (!token) {revoke(grant); options.state?.save();} return error(401,"invalid_token");}
         return json(200,scope !== ORDERS_SCOPE ? {ages_user_token:token,scope} : {ages_user_token:token});
       }
       const rateKey = req.socket.remoteAddress ?? "unknown";
@@ -435,7 +438,7 @@ export function createAgesOAuthHandler(options: Options) {
           if (!validOpaque(token) || body.has("code") || body.has("code_verifier") || body.has("redirect_uri")) return error(400,"invalid_grant");
           const hash = digest(token), replay = consumedRefresh.get(hash);
           if (replay) {
-            if (clientId === replay.client.id) {replay.revoked = true; revoke(replay);}
+            if (clientId === replay.client.id) {replay.revoked = true; revoke(replay); options.state?.save();}
             return error(400,"invalid_grant");
           }
           const value = refresh.get(hash);
@@ -446,12 +449,14 @@ export function createAgesOAuthHandler(options: Options) {
           // Consume before awaiting AGES: simultaneous refreshes cannot own the same credential.
           consumedRefresh.set(hash,grant);
           revoke(grant);
+          // Never reopen a consumed refresh while upstream rotation is pending.
+          options.state?.save();
         } else return error(400,"unsupported_grant_type");
         const token = await options.access(grant.session,config.issuer);
         if (!token || !/^au1\.[a-f0-9]{64}\.[a-f0-9]{64}$/.test(token) || grant.revoked || grant.expires <= now()) return error(400,"invalid_grant");
         if (refresh.size >= CAP) return error(503,"temporarily_unavailable");
         const registration = clients.get(grant.client.id);
-        if (registration === undefined && dynamic && grant.client !== staticClient && clients.size < CAP) {
+        if (registration === undefined && dynamic && grant.client.id !== staticClient?.id && clients.size < CAP) {
           clients.set(grant.client.id,{binding:grant.client,expires:grant.expires,authorized:true});
         } else if (registration) {
           registration.authorized = true;
