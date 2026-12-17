@@ -361,6 +361,8 @@ node --experimental-strip-types --test --test-timeout=15000 Tests/ages_web_login
 
 ### Acceso OAuth de AGES por URL
 
+En el perfil `ages:access`, cada `POST /mcp` requiere una sola credencial: `Authorization: Bearer …` (OAuth) o `X-AGES-API-Key` (sin Bearer). No combines las dos. CH15 verifica la clave en `/ages/whoami.ages` en cada solicitud: se requiere una identidad GES asociada con autorizaciones activas. AGES evalúa los permisos de cada operación con esa misma clave. El catálogo no garantiza permisos. No incluyas la clave en la URL ni en los argumentos.
+
 Configure `BROKER_AGES_OAUTH_SCOPE=ages:access` en CH09 y
 `CH15_OAUTH_SCOPE=ages:access` en CH15. Configure también `ISSUER`, `RESOURCE`
 y `PEER_KEY` del broker como se describe más abajo. Deje `CLIENT_ID` y

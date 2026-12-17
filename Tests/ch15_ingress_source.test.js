@@ -19,9 +19,9 @@ async function listen(t,handler) {
   t.after(()=>{server.closeAllConnections();server.close();});
   return {server,url:'http://127.0.0.1:'+server.address().port};
 }
-async function fixture(t) {
+async function fixture(t, profile=scope) {
   const hits=[];
-  const state={info};
+  const state={info:{...info, scopes_supported:[profile]}};
   const target=await listen(t,async(req,res)=>{
     let body='';
     for await (const part of req) body+=part;
@@ -32,7 +32,7 @@ async function fixture(t) {
     res.setHeader('set-cookie','never=forward');
     res.end(body);
   });
-  const proxy=createMcpIngress({...env,CH15_MCP_URL:target.url},config,req=>req.headers.bad?undefined:issuer,v=>v===bearer);
+  const proxy=createMcpIngress({...env,CH15_MCP_URL:target.url},{...config,scope:profile},req=>req.headers.bad?undefined:issuer,v=>v===bearer);
   const front=await listen(t,(req,res)=>proxy(req,res,()=>res.writeHead(418).end()));
   return {state,hits,target,call:(path,opts)=>fetch(front.url+path,opts)};
 }
@@ -84,4 +84,20 @@ test('unavailable MCP leaves broker routing intact',async t=>{
   target.server.close();
   assert.equal((await call('/mcp',post)).status,502);
   assert.equal((await call('/ages/ping')).status,418);
+});
+
+test('ages:access forwards one API key without a bearer and refuses ambiguous identities',async t=>{
+  const {call,hits}=await fixture(t,'ages:access');
+  const headers={'content-type':'application/json','X-AGES-API-Key':'test-key'};
+  for(const extra of [{authorization:bearer},{cookie:'session=x'},{'X-AGES-API-Key':'a,b'},{'X-AGES-API-Key':''}])
+    assert.equal((await call('/mcp',{...post,headers:{...headers,...extra}})).status,400);
+  assert.equal(hits.length,0);
+  const legacy=await fixture(t);
+  assert.equal((await legacy.call('/mcp',{...post,headers})).status,400);
+  assert.equal((await call('/mcp',{...post,headers})).status,200);
+  assert.equal(hits[0].headers['x-ages-api-key'],undefined);
+  assert.equal(hits[1].headers['x-ages-api-key'],'test-key');
+  assert.equal(hits[1].headers.authorization,undefined);
+  assert.equal((await call('/mcp',post)).status,200);
+  assert.equal(hits.at(-1).headers['x-ages-api-key'],undefined);
 });

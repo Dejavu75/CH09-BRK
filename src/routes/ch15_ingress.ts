@@ -4,8 +4,9 @@ type Config = {issuer:string; resource:string; scope?:string};
 const discovery = "/.well-known/oauth-protected-resource";
 const metadata = discovery + "/mcp";
 const forbidden = new Set(["cookie","ages_user_token","ages_token","ages_refresh_token","ages_user","ages_pass",
-  "x-ages-api-key","x-ages-web-service-key","x-ch15-amg-key","proxy-authorization"]);
-const allowed = ["authorization","content-type","accept","origin","mcp-protocol-version","mcp-session-id","last-event-id"];
+  "x-ages-web-service-key","x-ch15-amg-key","proxy-authorization"]);
+const apiKeyHeader = "x-ages-api-key";
+const allowed = [apiKeyHeader,"authorization","content-type","accept","origin","mcp-protocol-version","mcp-session-id","last-event-id"];
 
 async function bounded(response: Response, limit:number) {
   const reader=response.body?.getReader();
@@ -62,6 +63,7 @@ export function createMcpIngress(env:NodeJS.ProcessEnv, config:Config|undefined,
       }
       const headers=new Headers();
       const parts:Buffer[]=[];
+      let keyMode=false;
       if(call) {
         const seen=new Set<string>();
         for(let i=0;i<req.rawHeaders.length;i+=2) {
@@ -72,7 +74,11 @@ export function createMcpIngress(env:NodeJS.ProcessEnv, config:Config|undefined,
           seen.add(key);
           headers.set(key,req.rawHeaders[i+1]);
         }
-        if(!acceptsBearer!(req.headers.authorization??"")) return finish(401);
+        keyMode=seen.has(apiKeyHeader);
+        if(keyMode) {
+          const value=headers.get(apiKeyHeader);
+          if(scope!=="ages:access" || seen.has("authorization") || !value || /[,\s]/.test(value)) return finish(400);
+        } else if(!acceptsBearer!(req.headers.authorization??"")) return finish(401);
         if(req.headers["content-type"]?.split(";")[0].trim()!=="application/json") return finish(415);
         let size=0;
         for await (const chunk of req.iterator({destroyOnReturn:false})) {
@@ -85,7 +91,7 @@ export function createMcpIngress(env:NodeJS.ProcessEnv, config:Config|undefined,
         }
       }
 
-      // Refuse a legacy (non-OAuth) gateway or a mismatched instance before sending the bearer.
+      // Refuse a legacy (non-OAuth) gateway or a mismatched instance before sending either credential.
       const signal=(ms:number)=>AbortSignal.any([controller.signal,AbortSignal.timeout(ms)]);
       const check=await fetch(base+metadata,{redirect:"error",signal:signal(4000)});
       const bytes=await bounded(check,8192);
@@ -94,7 +100,7 @@ export function createMcpIngress(env:NodeJS.ProcessEnv, config:Config|undefined,
       if(check.status!==200 || info.resource!==resource || !exactly(info.authorization_servers,issuer) ||
           !exactly(info.scopes_supported,scope) || !exactly(info.bearer_methods_supported,"header")) return finish(502);
       if(!call) return finish(200,bytes);
-      if(!acceptsBearer!(req.headers.authorization??"")) return finish(401);
+      if(!keyMode && !acceptsBearer!(req.headers.authorization??"")) return finish(401);
       // One POST only: do not follow redirects or retry ambiguous mutations.
       const reply=await fetch(base+"/mcp",{method,headers,body:Buffer.concat(parts),
         redirect:"error",signal:signal(135000)});
