@@ -21,8 +21,14 @@ define la cadencia en segundos. Inyecta la clave como secreto, no en Git.
 El broker ejecuta un GET privado a `~mini~/beat.ages` en `HAAGES` o en
 `HAAGES_A` y `HAAGES_B` (en modo dual basta un backend válido). Usa
 `AGES_API_KEY` si está configurada. No usa slots ni dispara reinicios. Envía
-su estado y el de AGES por separado, con las versiones reconocidas, sin
-reenviar el cuerpo crudo. `BROKER_MS07_RELAY_TIMEOUT_MS` vale 5000 por defecto;
+su estado y el de AGES por separado. Incluye versión y fecha del broker,
+versiones y fechas de Mini, BigBoy y GES, fecha de globales y seguridad
+numérica de AGES (0, 1 o 2). No reenvía el cuerpo crudo ni las credenciales.
+Actualizá primero el receptor MS07 para que acepte `ages.security`.
+Para volver al control directo, verificá el acceso desde MS07 a ambos
+servicios, quitá únicamente su par en MS07 y desactivá el relay del broker.
+
+`BROKER_MS07_RELAY_TIMEOUT_MS` vale 5000 por defecto;
 cada intervalo debe ser mayor que dos veces el límite. En este modo ya no
 se llama a `MSHEARTBEATMONITOR` para el registro de arranque.
 

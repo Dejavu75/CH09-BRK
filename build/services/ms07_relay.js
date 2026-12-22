@@ -12,6 +12,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.readMs07RelayConfig = readMs07RelayConfig;
 exports.relayMs07Beat = relayMs07Beat;
 exports.startMs07Relay = startMs07Relay;
+const build_info_1 = require("../generated/build_info");
 function readMs07RelayConfig(env) {
     var _a, _b, _c, _d, _e, _f, _g, _h;
     if (env.BROKER_MS07_RELAY_ENABLED !== "true")
@@ -38,9 +39,43 @@ function version(value) {
     if (/^[\w.+-]{1,80}$/.test(v))
         return v;
 }
+function member(value, name) {
+    var _a;
+    if (typeof value !== "object" || value === null || Array.isArray(value))
+        return;
+    return (_a = Object.entries(value).find(([key]) => key.toLowerCase() === name.toLowerCase())) === null || _a === void 0 ? void 0 : _a[1];
+}
+function timestamp(value) {
+    if (typeof value !== "string" || /[\x00-\x1f\x7f]/.test(value))
+        return;
+    const text = value.trim();
+    if (!text || text.length > 80)
+        return;
+    const compact = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(text);
+    const date = compact ? `${compact[1]}-${compact[2]}-${compact[3]}T${compact[4]}:${compact[5]}:${compact[6]}Z` : text;
+    const parts = /^(\d{4}-\d{2}-\d{2})(?:$|[Tt ](\d{2}):)/.exec(date);
+    if (!parts || Number(parts[2]) >= 24 || !Number.isFinite(Date.parse(date)))
+        return;
+    const midnight = new Date(parts[1] + "T00:00:00Z");
+    if (Number.isFinite(midnight.getTime()) && midnight.toISOString().slice(0, 10) === parts[1])
+        return text;
+}
+function agesBuild(value) {
+    const build = {};
+    for (const name of ["mini", "bigBoy", "globals", "ges"]) {
+        const source = member(value, name);
+        const entryVersion = version(member(source, "version"));
+        const compiledAt = timestamp(name === "globals" && typeof source === "string" ? source : member(source, "compiledAt"));
+        if (entryVersion || compiledAt) {
+            build[name] = Object.assign(Object.assign({}, (entryVersion ? { version: entryVersion } : {})), (compiledAt ? { compiledAt } : {}));
+        }
+    }
+    if (Object.keys(build).length)
+        return build;
+}
 function probeAges(base, key, timeout) {
     return __awaiter(this, void 0, void 0, function* () {
-        var _a, _b, _c, _d, _e, _f, _g;
+        var _a, _b, _c;
         const url = new URL(base);
         if (url.username || url.password || url.search || url.hash || !["http:", "https:"].includes(url.protocol)) {
             throw new Error("Invalid AGES probe origin");
@@ -69,11 +104,14 @@ function probeAges(base, key, timeout) {
             chunks.push(Buffer.from(value));
         }
         const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-        const miniVersion = version((_d = (_c = (_b = payload === null || payload === void 0 ? void 0 : payload.build) === null || _b === void 0 ? void 0 : _b.mini) === null || _c === void 0 ? void 0 : _c.version) !== null && _d !== void 0 ? _d : payload === null || payload === void 0 ? void 0 : payload.Version_AGES_MINI);
-        const bigBoyVersion = version((_g = (_f = (_e = payload === null || payload === void 0 ? void 0 : payload.build) === null || _e === void 0 ? void 0 : _e.bigBoy) === null || _f === void 0 ? void 0 : _f.version) !== null && _g !== void 0 ? _g : payload === null || payload === void 0 ? void 0 : payload.Version_AGES);
+        const upstreamBuild = member(payload, "build");
+        const miniVersion = version((_b = member(member(upstreamBuild, "mini"), "version")) !== null && _b !== void 0 ? _b : payload === null || payload === void 0 ? void 0 : payload.Version_AGES_MINI);
+        const bigBoyVersion = version((_c = member(member(upstreamBuild, "bigBoy"), "version")) !== null && _c !== void 0 ? _c : payload === null || payload === void 0 ? void 0 : payload.Version_AGES);
         if (!miniVersion && !bigBoyVersion)
             return { status: "down" };
-        return { status: "OK", miniVersion, bigBoyVersion };
+        const build = agesBuild(upstreamBuild);
+        const security = member(payload, "security");
+        return Object.assign(Object.assign({ status: "OK", miniVersion, bigBoyVersion }, (build ? { build } : {})), (security === 0 || security === 1 || security === 2 ? { security } : {}));
     });
 }
 function relayMs07Beat(config_1, origins_1, agesKey_1) {
@@ -85,7 +123,13 @@ function relayMs07Beat(config_1, origins_1, agesKey_1) {
         const response = yield send(config.url, {
             method: "POST", redirect: "error", signal: AbortSignal.timeout(config.timeout),
             headers: { Authorization: "Bearer " + config.key, "Content-Type": "application/json" },
-            body: JSON.stringify({ broker: { mscode: config.mscode, instance: config.instance, status: "OK" }, ages })
+            body: JSON.stringify({
+                broker: {
+                    mscode: config.mscode, instance: config.instance, status: "OK",
+                    build: { version: build_info_1.BROKER_BUILD_INFO.version, builtAt: timestamp(build_info_1.BROKER_BUILD_INFO.builtAt) }
+                },
+                ages
+            })
         });
         yield ((_b = response.body) === null || _b === void 0 ? void 0 : _b.cancel());
         if (response.status !== 204)

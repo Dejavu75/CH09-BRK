@@ -1,5 +1,9 @@
+import { BROKER_BUILD_INFO } from "../generated/build_info";
+
 type RelayConfig = { url: string; key: string; mscode: string; instance: string; interval: number; timeout: number };
-type AgesBeat = { status: "OK" | "down"; miniVersion?: string; bigBoyVersion?: string };
+type BuildEntry = { version?: string; compiledAt?: string };
+type AgesBuild = Partial<Record<"mini" | "bigBoy" | "globals" | "ges", BuildEntry>>;
+type AgesBeat = { status: "OK" | "down"; miniVersion?: string; bigBoyVersion?: string; security?: 0 | 1 | 2; build?: AgesBuild };
 
 export function readMs07RelayConfig(env: NodeJS.ProcessEnv): RelayConfig | undefined {
   if (env.BROKER_MS07_RELAY_ENABLED !== "true") return;
@@ -23,6 +27,36 @@ function version(value: unknown): string | undefined {
   if (typeof value !== "string" && typeof value !== "number") return;
   const v = String(value).trim();
   if (/^[\w.+-]{1,80}$/.test(v)) return v;
+}
+
+function member(value: unknown, name: string): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return;
+  return Object.entries(value).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
+}
+
+function timestamp(value: unknown): string | undefined {
+  if (typeof value !== "string" || /[\x00-\x1f\x7f]/.test(value)) return;
+  const text = value.trim();
+  if (!text || text.length > 80) return;
+  const compact = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(text);
+  const date = compact ? `${compact[1]}-${compact[2]}-${compact[3]}T${compact[4]}:${compact[5]}:${compact[6]}Z` : text;
+  const parts = /^(\d{4}-\d{2}-\d{2})(?:$|[Tt ](\d{2}):)/.exec(date);
+  if (!parts || Number(parts[2]) >= 24 || !Number.isFinite(Date.parse(date))) return;
+  const midnight = new Date(parts[1] + "T00:00:00Z");
+  if (Number.isFinite(midnight.getTime()) && midnight.toISOString().slice(0, 10) === parts[1]) return text;
+}
+
+function agesBuild(value: unknown): AgesBuild | undefined {
+  const build: AgesBuild = {};
+  for (const name of ["mini", "bigBoy", "globals", "ges"] as const) {
+    const source = member(value, name);
+    const entryVersion = version(member(source, "version"));
+    const compiledAt = timestamp(name === "globals" && typeof source === "string" ? source : member(source, "compiledAt"));
+    if (entryVersion || compiledAt) {
+      build[name] = { ...(entryVersion ? { version: entryVersion } : {}), ...(compiledAt ? { compiledAt } : {}) };
+    }
+  }
+  if (Object.keys(build).length) return build;
 }
 
 async function probeAges(base: string, key: string | undefined, timeout: number): Promise<AgesBeat> {
@@ -53,10 +87,16 @@ async function probeAges(base: string, key: string | undefined, timeout: number)
     chunks.push(Buffer.from(value));
   }
   const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  const miniVersion = version(payload?.build?.mini?.version ?? payload?.Version_AGES_MINI);
-  const bigBoyVersion = version(payload?.build?.bigBoy?.version ?? payload?.Version_AGES);
+  const upstreamBuild = member(payload, "build");
+  const miniVersion = version(member(member(upstreamBuild, "mini"), "version") ?? payload?.Version_AGES_MINI);
+  const bigBoyVersion = version(member(member(upstreamBuild, "bigBoy"), "version") ?? payload?.Version_AGES);
   if (!miniVersion && !bigBoyVersion) return { status: "down" };
-  return { status: "OK", miniVersion, bigBoyVersion };
+  const build = agesBuild(upstreamBuild);
+  const security = member(payload, "security");
+  return {
+    status: "OK", miniVersion, bigBoyVersion, ...(build ? { build } : {}),
+    ...(security === 0 || security === 1 || security === 2 ? { security } : {})
+  };
 }
 
 export async function relayMs07Beat(config: RelayConfig, origins: string[], agesKey?: string, send = fetch): Promise<void> {
@@ -66,7 +106,13 @@ export async function relayMs07Beat(config: RelayConfig, origins: string[], ages
   const response = await send(config.url, {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(config.timeout),
     headers: { Authorization: "Bearer " + config.key, "Content-Type": "application/json" },
-    body: JSON.stringify({ broker: { mscode: config.mscode, instance: config.instance, status: "OK" }, ages })
+    body: JSON.stringify({
+      broker: {
+        mscode: config.mscode, instance: config.instance, status: "OK",
+        build: { version: BROKER_BUILD_INFO.version, builtAt: timestamp(BROKER_BUILD_INFO.builtAt) }
+      },
+      ages
+    })
   });
   await response.body?.cancel();
   if (response.status !== 204) throw new Error("MS07 rejected the heartbeat relay");
