@@ -16,6 +16,8 @@ function loadBrokerRouter(pool) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true }
   }).outputText;
   const dependencies = {
+    "./mcp_audit": require("../build/routes/mcp_audit"),
+    "../auth/ages_web": require("../build/auth/ages_web"),
     "se_configbase": { getHeartBeat: () => ({}) },
     "../services/ages_pool": { agesConnectionPool: pool },
     "../services/heartbeat_metadata": { configureHeartbeatExtraData() {} },

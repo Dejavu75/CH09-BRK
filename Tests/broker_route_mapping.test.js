@@ -16,6 +16,8 @@ function createRouter(variant, observed) {
   }).outputText : input;
   const exports = {};
   const dependencies = {
+    "./mcp_audit": require("../build/routes/mcp_audit"),
+    "../auth/ages_web": require("../build/auth/ages_web"),
     se_configbase: { getHeartBeat() {} },
     "../services/ages_pool": { agesConnectionPool: {
       async proxyCall(kind, name, query, init) {

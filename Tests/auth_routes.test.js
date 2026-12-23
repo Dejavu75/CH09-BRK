@@ -269,3 +269,11 @@ test("login rejects cross-origin attempts and open redirects", async () => {
   assert.equal(form.status, 303);
   assert.equal(form.headers.get("location"), "/foreign/broker/pool/show");
 });
+
+test("MCP audit requires a human session on both mounts", async () => {
+  for (const mount of ["/ages", "/foreign/broker"]) {
+    for (const method of ["GET", "HEAD"]) {
+      assert.equal((await request(mount + "/pool/mcp/show/", {method, headers:{[SERVICE_KEY_HEADER]: serviceKey}})).status, 401);
+    }
+  }
+});

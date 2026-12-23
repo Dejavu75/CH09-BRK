@@ -53,6 +53,8 @@ function createProxy(upstreamUrl, options = {}) {
       getFullCors: () => (_req, _res, next) => next(),
       getServingConfig: () => ({ port: 0 })
     },
+    "./mcp_audit": require("../build/routes/mcp_audit"),
+    "../auth/ages_web": require("../build/auth/ages_web"),
     "../services/ages_pool": { agesConnectionPool: pool },
     "../services/heartbeat_metadata": { configureHeartbeatExtraData() {} },
     "../utils/logger": { warn: options.onWarn ?? (() => {}) },
@@ -65,6 +67,10 @@ function createProxy(upstreamUrl, options = {}) {
   loadSource("app.ts", {
     ...dependencies,
     "./routes/rou_broker": router,
+    "./routes/ch15_ingress": {},
+    "./auth/oauth_state": {},
+    "./auth/ages_web": dependencies["../auth/ages_web"],
+    "./auth/ages_oauth": { readAgesOAuthConfig: () => undefined },
     "./services/ages_pool": { agesConnectionPool: pool },
     "./services/heartbeat_metadata": dependencies["../services/heartbeat_metadata"],
     "./services/ms07_relay": require("../build/services/ms07_relay"),

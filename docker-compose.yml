@@ -27,6 +27,8 @@ services:
       BROKER_PUBLIC_ORIGIN: ${BROKER_PUBLIC_ORIGIN:?Set the exact HTTPS Broker origin}
       BROKER_AUTH_DB_PATH: /app/state/sessions.sqlite
       BROKER_TIMINGS_DB_PATH: /app/state/timings.sqlite
+      MCP_AUDIT_TOKEN: ${MCP_AUDIT_TOKEN:-}
+      CH15_MCP_URL: ${CH15_MCP_URL:-http://ch15-amg:41045}
       BROKER_SERVICE_API_KEY: ${BROKER_SERVICE_API_KEY:-}
       BROKER_TRUSTED_PROXY_IPS: ${BROKER_TRUSTED_PROXY_IPS:-}
       CERT_PATH_CONTAINER: /app/certificados

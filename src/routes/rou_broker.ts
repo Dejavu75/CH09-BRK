@@ -1,3 +1,4 @@
+import { showMcpAudit } from "./mcp_audit";
 import { Request, Response, Router } from "express";
 import { timingSafeEqual } from "node:crypto";
 import { getHeartBeat } from "se_configbase";
@@ -33,6 +34,8 @@ BrokerRouter.all("/heartbeat/beat", (_req, res) => {
   configureHeartbeatExtraData();
   res.json(getHeartBeat());
 });
+
+BrokerRouter.get("/pool/mcp/show", showMcpAudit);
 
 BrokerRouter.get("/pool", (_req, res) => {
   res.json(getPublicPoolSummary());
@@ -880,6 +883,7 @@ function renderPoolPage(req: Request): string {
       </div>
       <div class="actions">
         <a class="nav-button" href="${escapeHtml(timingsShowPath)}">Timings</a>
+        <a class="nav-button" href="${escapeHtml(basePath)}/pool/mcp/show">MCP</a>
         <button id="copyJson" type="button">Copiar JSON</button>
         <form data-pool-action method="post" action="${escapeHtml(clearTimingsPath)}"><button type="submit">Limpiar métricas</button></form>
         <form data-pool-action data-admin-required method="post" action="${escapeHtml(warmupPath)}"><button type="submit">Warmup</button></form>

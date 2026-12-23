@@ -60,7 +60,7 @@ export function isMachineRoute(path: string, method = "GET"): boolean {
 
 function isHumanControlRoute(route: string, method: string): boolean {
   if (["GET", "HEAD"].includes(method) && [
-    "pool", "pool/timings", "pool/timings/show", "pool/show",
+    "pool", "pool/timings", "pool/timings/show", "pool/mcp/show", "pool/show",
     "ages-host/restart-iis", "iis/restart"
   ].includes(route)) return true;
   if (method !== "POST") return false;

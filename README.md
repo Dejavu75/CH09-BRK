@@ -541,3 +541,20 @@ Esto evita que una sesión reanudada pierda el nombre SNI o presente el certific
 privado al validar un origen público. La negociación adicional tiene un costo
 por conexión nueva; las conexiones HTTP persistentes y la renovación de tokens
 OAuth no se desactivan. La configuración de certificado único no cambia.
+
+### Historial MCP en el broker
+
+En **Pool → MCP** (junto a **Timings**), inicie sesión con un usuario humano
+del broker. La página muestra 50 pedidos por vez. Abra **Ver detalle** para
+consultar los parámetros, el resultado, los errores y el identificador del
+pedido. Use **Más antiguos** para retroceder y **Ir al inicio** para volver
+a los últimos pedidos. La clave de servicio del broker no da acceso.
+
+Configure el mismo secreto exclusivo y aleatorio de al menos 32 bytes en
+`MCP_AUDIT_TOKEN` en ambos servicios. No lo incluya en el repositorio.
+CH09 consulta `GET /internal/mcp/audit` en `CH15_MCP_URL` por la red privada
+del cliente; no publique esta ruta. No necesita habilitar la entrada MCP
+pública. Sin configuración devuelve 503; si CH15 no responde o rechaza la
+consulta, devuelve 502. CH09 no conserva una copia. Limpiar las métricas
+de AGES no afecta al historial MCP. Preserve el volumen de auditoría de
+CH15 al reinstalar. Compile con `npm run tsc` antes de construir la imagen.

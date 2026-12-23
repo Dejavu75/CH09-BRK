@@ -1,0 +1,14 @@
+# MCP audit viewer
+Branch feat/mcp-audit-view | ask-on-risk | ~170 authored lines | node --test Tests/*.test.js
+CH09 reads CH15 audit history. Risk: item 2 (human access and server credential).
+## Specs
+S1 "Necesito poder ver desde el broker, así como hay un botón que dice teaming y veo todas las llamadas que se le realizaron al AGES. Necesito un botón que sea del MCP para ver todos los pedidos que se le hicieron al MCP, todas las funciones que quedaron llamadas." Verify navigation, protected access, pagination and safe details.
+S2 "El MCP tiene que guardar un registro al igual que lo guarda el broker, que tiene que ser persistente ante reinicios y ante reinstalaciones. Y ese registro tiene que contener qué usuario lo llamó, cuál fue la opción que llamó, con qué parámetros, cuál fue el resultado. Todos los datos operativos así más o menos como los mantiene el broker, pero sobre los pedidos al MCP. Esto se tiene que ver desde el broker, pero los datos tienen que quedar registrados en el MCP para los cambios que se realicen en el MCP. Crea un chat en el proyecto CH15 en el cual pedíle y coordiná lo que necesites" Verify CH15 handoff and persistence evidence separately.
+## Tasks
+T1 S1 inline verified; RED 2 expected failures, GREEN 11/11. Independent security checks passed.
+T2 S2 delegated to user-requested CH15 project chat 01a2a2df-d2a3-7ea2-b68e-ea77c51fdc10, partial: integrated local recreation passed; CH15 test cleanup and Docker verification pending.
+## Log
+L1 Necesito poder ver desde el broker, así como hay un botón que dice teaming y veo todas las llamadas que se le realizaron al AGES. Necesito un botón que sea del MCP para ver todos los pedidos que se le hicieron al MCP, todas las funciones que quedaron llamadas. El MCP tiene que guardar un registro al igual que lo guarda el broker, que tiene que ser persistente ante reinicios y ante reinstalaciones. Y ese registro tiene que contener qué usuario lo llamó, cuál fue la opción que llamó, con qué parámetros, cuál fue el resultado. Todos los datos operativos así más o menos como los mantiene el broker, pero sobre los pedidos al MCP. Esto se tiene que ver desde el broker, pero los datos tienen que quedar registrados en el MCP para los cambios que se realicen en el MCP. Crea un chat en el proyecto CH15 en el cual pedíle y coordiná lo que necesites
+L2 Isolated at local origin/main 162885a to preserve dirty checkout. RDD off. GET /internal/mcp/audit, bearer MCP_AUDIT_TOKEN.
+L3 CH09 TypeScript passed. Candidate 211 passed, 29 failed, 1 skipped vs base 182 passed, 56 failed, 1 skipped. All remaining failures reproduced on base (OpenSSL missing and stale VM fixtures). RDD disabled/unmanaged.
+L4 Local CH15 POST consultar_pedido with simulated AGES, recreated server on same SQLite and verified rendered CH09 user Ana, request 731, result 42 and secret suppression. CH15 thread waiting on approval; sent Windows test teardown finding. No Docker reinstall or remote changes.
