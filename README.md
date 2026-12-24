@@ -547,7 +547,16 @@ OAuth no se desactivan. La configuración de certificado único no cambia.
 En **Pool → MCP** (junto a **Timings**), inicie sesión con un usuario humano
 del broker. La página muestra 50 pedidos por vez. Abra **Ver detalle** para
 consultar los parámetros, el resultado, los errores y el identificador del
-pedido. Use **Más antiguos** para retroceder y **Ir al inicio** para volver
+pedido. Por defecto se ocultan las llamadas internas. Seleccione **Mostrar llamadas internas** para incluirlas.
+
+Combine **Desde** y **Hasta** (UTC, límites inclusivos), **Tipo**, **Texto**,
+**Estado** y **Duración mínima (ms)**. El texto busca coincidencias literales
+sin distinguir mayúsculas en usuario, método o función, no en el detalle.
+No ingrese secretos: los filtros aparecen en la URL. **Aplicar** vuelve a
+la primera página; **Limpiar** restablece la vista predeterminada.
+CH15 debe admitir estos filtros antes de habilitarlos en el broker.
+
+Use **Más antiguos** para retroceder y **Ir al inicio** para volver
 a los últimos pedidos. La clave de servicio del broker no da acceso.
 
 Configure el mismo secreto exclusivo y aleatorio de al menos 32 bytes en
